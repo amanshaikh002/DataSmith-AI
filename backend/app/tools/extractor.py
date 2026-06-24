@@ -51,20 +51,33 @@ def extract_pdf(file_bytes: bytes) -> str:
     Extract text from a PDF using PyMuPDF.
     Falls back to EasyOCR page-by-page for scanned (image-only) PDFs.
     """
+    import logging
+    log = logging.getLogger(__name__)
+
     doc = fitz.open(stream=file_bytes, filetype="pdf")
+    log.info(f"PDF opened: {doc.page_count} pages, {len(file_bytes)} bytes")
+
     pages_text = []
-    for page in doc:
+    for i, page in enumerate(doc):
         text = page.get_text("text").strip()
+        log.info(f"  Page {i+1}: {len(text)} chars of text")
         if text:
             pages_text.append(text)
         else:
-            # Scanned page — render as image and OCR
-            mat = fitz.Matrix(2, 2)  # 2x scale for better OCR
+            # Scanned page — render at 2x scale and OCR
+            log.info(f"  Page {i+1}: no text, running EasyOCR fallback")
+            mat = fitz.Matrix(2, 2)
             pix = page.get_pixmap(matrix=mat)
             img_bytes = pix.tobytes("png")
-            pages_text.append(ocr_image(img_bytes))
+            ocr_result = ocr_image(img_bytes)
+            log.info(f"  Page {i+1}: OCR returned {len(ocr_result)} chars")
+            if ocr_result:
+                pages_text.append(ocr_result)
+
     doc.close()
-    return "\n\n".join(pages_text).strip()
+    result = "\n\n".join(pages_text).strip()
+    log.info(f"PDF extraction complete: {len(result)} total chars")
+    return result
 
 
 def transcribe_audio(file_bytes: bytes, filename: str) -> str:
