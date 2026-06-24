@@ -2,8 +2,6 @@
 @tailwind components;
 @tailwind utilities;
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap');
-
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
@@ -28,7 +26,6 @@ body {
   overflow: hidden;
 }
 
-/* Purple glow orb behind empty state */
 .glow-orb {
   position: absolute;
   width: 600px;
@@ -41,24 +38,20 @@ body {
   transform: translate(-50%, -60%);
 }
 
-/* Scrollbar */
 ::-webkit-scrollbar { width: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #2A1D50; border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: #3D2870; }
 
-/* Smooth spin */
 @keyframes spin-slow { to { transform: rotate(360deg); } }
 .animate-spin-slow { animation: spin-slow 1.5s linear infinite; }
 
-/* Pulse dot */
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.3; }
 }
 .animate-pulse-dot { animation: pulse-dot 1.2s ease-in-out infinite; }
 
-/* Prose override */
 .prose-purple code {
   background: #1A1030;
   border: 1px solid #2A1D50;

@@ -50,7 +50,7 @@ def _event(state: AgentState, type_: str, **data) -> None:
 def extract_inputs_node(state: AgentState) -> AgentState:
     """OCR images, parse PDFs, transcribe audio for all uploaded files."""
     extracted: Dict[str, str] = {}
-    for filename, file_bytes in state.get("_file_bytes", {}).items():
+    for filename, file_bytes in state.get("raw_files", {}).items():
         ftype = state["file_types"].get(filename, "text")
         t0 = time.time()
         try:

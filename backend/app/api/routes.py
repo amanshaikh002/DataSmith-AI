@@ -44,20 +44,22 @@ async def chat(
     if not session_id:
         session_id = run_id
 
-    file_bytes: dict = {}
+    raw_files: dict = {}
     file_types: dict = {}
 
     for upload in files:
         raw = await upload.read()
         if len(raw) > MAX_BYTES:
             continue  # silently skip oversized files
-        ftype = _classify_file(upload.content_type or "", upload.filename or "")
-        file_bytes[upload.filename] = raw
-        file_types[upload.filename] = ftype
+        fname = upload.filename or f"file_{len(raw_files)}"
+        ftype = _classify_file(upload.content_type or "", fname)
+        raw_files[fname] = raw
+        file_types[fname] = ftype
 
     initial_state: AgentState = {
         "messages": [],
         "user_query": query,
+        "raw_files": raw_files,
         "extracted_texts": {},
         "file_types": file_types,
         "rag_context": "",
@@ -72,7 +74,6 @@ async def chat(
         "tokens_output": 0,
         "session_id": session_id,
         "events": [],
-        "_file_bytes": file_bytes,  # transient, not part of TypedDict
     }
 
     async def event_stream():

@@ -10,12 +10,14 @@ export function InputArea({ onSubmit, disabled }: Props) {
   const [query, setQuery] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
 
   const handleSubmit = () => {
     if (disabled || (!query.trim() && !files.length)) return;
     onSubmit(query.trim(), files);
     setQuery("");
     setFiles([]);
+    if (textRef.current) textRef.current.style.height = "auto";
   };
 
   const handleKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -36,21 +38,46 @@ export function InputArea({ onSubmit, disabled }: Props) {
 
   const removeFile = (i: number) => setFiles((prev) => prev.filter((_, idx) => idx !== i));
 
+  const autoResize = () => {
+    if (textRef.current) {
+      textRef.current.style.height = "auto";
+      textRef.current.style.height = Math.min(textRef.current.scrollHeight, 140) + "px";
+    }
+  };
+
+  const canSend = !disabled && (!!query.trim() || !!files.length);
+
   return (
-    <div className="border-t border-gray-700 bg-gray-900 pb-safe">
-      <FileChips files={files} onRemove={removeFile} />
-      <div className="flex items-end gap-2 p-3">
-        {/* File upload button */}
+    <div className="relative z-10 px-4 pb-5 pt-2 flex flex-col items-center">
+      {/* File chips above input */}
+      {files.length > 0 && (
+        <div className="w-full max-w-2xl mb-2">
+          <FileChips files={files} onRemove={removeFile} />
+        </div>
+      )}
+
+      {/* Pill input container */}
+      <div
+        className={`
+          w-full max-w-2xl flex items-end gap-2 rounded-2xl
+          bg-input border transition-all duration-200
+          ${disabled ? "border-border/40 opacity-70" : "border-border hover:border-purple-mid/50 focus-within:border-purple-mid/70 focus-within:shadow-[0_0_0_1px_rgba(139,92,246,0.2)]"}
+          px-4 py-3
+        `}
+      >
+        {/* Attach button */}
         <button
           onClick={() => fileRef.current?.click()}
           disabled={disabled}
-          title="Attach files (Image, PDF, Audio)"
-          className="flex-shrink-0 p-2 rounded-xl text-gray-400 hover:text-blue-400 hover:bg-gray-800 transition-colors disabled:opacity-40"
+          title="Attach files (Image · PDF · Audio)"
+          className="flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-sub hover:text-purple-light hover:bg-purple-glow/10 transition-all disabled:opacity-40 mb-0.5"
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
+              d="M12 4v16m8-8H4" />
           </svg>
         </button>
+
         <input
           ref={fileRef}
           type="file"
@@ -60,36 +87,48 @@ export function InputArea({ onSubmit, disabled }: Props) {
           onChange={(e) => addFiles(e.target.files)}
         />
 
-        {/* Text input */}
+        {/* Text area */}
         <textarea
+          ref={textRef}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => { setQuery(e.target.value); autoResize(); }}
           onKeyDown={handleKey}
           disabled={disabled}
           rows={1}
           placeholder="Ask anything about your files…"
-          className="flex-1 resize-none rounded-2xl bg-gray-800 border border-gray-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none text-gray-100 placeholder-gray-500 px-4 py-2.5 text-sm transition-colors max-h-36 overflow-y-auto disabled:opacity-50"
-          style={{ fieldSizing: "content" } as React.CSSProperties}
+          className="flex-1 resize-none bg-transparent outline-none text-purple-faint placeholder-muted text-sm leading-relaxed disabled:opacity-50 py-0.5"
+          style={{ minHeight: "24px", maxHeight: "140px" }}
         />
 
-        {/* Send button */}
+        {/* Send / loading button */}
         <button
           onClick={handleSubmit}
-          disabled={disabled || (!query.trim() && !files.length)}
-          className="flex-shrink-0 p-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 text-white transition-colors"
+          disabled={!canSend}
+          className={`
+            flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center transition-all duration-200 mb-0.5
+            ${canSend
+              ? "bg-purple-mid hover:bg-purple-glow text-white shadow-[0_0_12px_rgba(139,92,246,0.4)]"
+              : "bg-elevated text-muted cursor-not-allowed"}
+          `}
         >
           {disabled ? (
-            <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
+            <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+              <circle className="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+              <path className="opacity-80" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
             </svg>
           ) : (
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M5 12h14M12 5l7 7-7 7" />
             </svg>
           )}
         </button>
       </div>
+
+      {/* Footer hint */}
+      <p className="text-muted text-[11px] mt-2">
+        Data-Smith AI · Groq llama-3.3-70b · Image · PDF · Audio
+      </p>
     </div>
   );
 }
