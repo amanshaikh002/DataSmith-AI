@@ -13,5 +13,7 @@ services:
         value: "50"
       - key: WHISPER_MODEL
         value: "base"
+      - key: GEMINI_MODEL
+        value: "gemini-2.0-flash"
     healthCheckPath: /api/health
     autoDeploy: true

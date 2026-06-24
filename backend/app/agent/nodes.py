@@ -3,7 +3,7 @@ import re
 import time
 from typing import Any, Dict
 
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_groq import ChatGroq
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..config import settings
@@ -11,9 +11,9 @@ from ..tools.extractor import ocr_image, extract_pdf, transcribe_audio
 from ..rag.pipeline import build_index, retrieve
 from .state import AgentState
 
-_llm = ChatGoogleGenerativeAI(
-    model="gemini-1.5-flash",
-    google_api_key=settings.gemini_api_key,
+_llm = ChatGroq(
+    model=settings.groq_model,
+    groq_api_key=settings.groq_api_key,
     temperature=0.2,
 )
 
@@ -136,7 +136,7 @@ def plan_tools_node(state: AgentState) -> AgentState:
         state,
         "cost",
         tokens=estimated_input_tokens + estimated_output_tokens,
-        estimate="Free tier (gemini-1.5-flash)",
+        estimate=f"Free tier ({settings.groq_model})",
     )
     return state
 

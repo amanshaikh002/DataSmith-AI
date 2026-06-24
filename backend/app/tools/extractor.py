@@ -10,7 +10,6 @@ from typing import Optional
 import easyocr
 import fitz  # PyMuPDF
 import numpy as np
-import whisper
 from PIL import Image
 
 from ..config import settings
@@ -30,7 +29,11 @@ def _get_ocr_reader() -> easyocr.Reader:
 def _get_whisper_model():
     global _whisper_model
     if _whisper_model is None:
-        _whisper_model = whisper.load_model(settings.whisper_model)
+        try:
+            import whisper
+            _whisper_model = whisper.load_model(settings.whisper_model)
+        except ImportError:
+            raise RuntimeError("openai-whisper is not installed. Run: pip install openai-whisper")
     return _whisper_model
 
 

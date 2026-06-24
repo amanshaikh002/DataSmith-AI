@@ -30,7 +30,8 @@ def _classify_file(content_type: str, filename: str) -> str:
 
 @router.get("/health")
 async def health():
-    return {"status": "ok", "model": "gemini-1.5-flash"}
+    from ..config import settings
+    return {"status": "ok", "model": settings.groq_model, "provider": "groq"}
 
 
 @router.post("/chat")

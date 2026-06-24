@@ -2,36 +2,76 @@
 @tailwind components;
 @tailwind utilities;
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap');
 
-* {
-  box-sizing: border-box;
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg-base:      #09060F;
+  --bg-surface:   #120C22;
+  --bg-elevated:  #1A1030;
+  --bg-input:     #1C1433;
+  --border:       #2A1D50;
+  --purple-glow:  #7C3AED;
+  --purple-light: #A78BFA;
+  --purple-mid:   #8B5CF6;
+  --text-primary: #EDE9FE;
+  --text-sub:     #7C6FA0;
+  --text-muted:   #4C3D70;
 }
 
 body {
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
-  margin: 0;
-  padding: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  height: 100dvh;
+  overflow: hidden;
 }
 
-/* Smooth spin for loading icon */
-@keyframes spin-slow {
-  to { transform: rotate(360deg); }
-}
-.animate-spin-slow {
-  animation: spin-slow 1.5s linear infinite;
+/* Purple glow orb behind empty state */
+.glow-orb {
+  position: absolute;
+  width: 600px;
+  height: 600px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(109,40,217,0.18) 0%, rgba(109,40,217,0.06) 45%, transparent 70%);
+  pointer-events: none;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -60%);
 }
 
-/* Scrollbar styling for dark theme */
-::-webkit-scrollbar { width: 6px; }
+/* Scrollbar */
+::-webkit-scrollbar { width: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #374151; border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: #4B5563; }
+::-webkit-scrollbar-thumb { background: #2A1D50; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #3D2870; }
 
-/* Prose overrides for dark theme */
-.prose-invert code {
-  background: #1f2937;
-  border-radius: 4px;
-  padding: 1px 4px;
-  font-size: 0.85em;
+/* Smooth spin */
+@keyframes spin-slow { to { transform: rotate(360deg); } }
+.animate-spin-slow { animation: spin-slow 1.5s linear infinite; }
+
+/* Pulse dot */
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
 }
+.animate-pulse-dot { animation: pulse-dot 1.2s ease-in-out infinite; }
+
+/* Prose override */
+.prose-purple code {
+  background: #1A1030;
+  border: 1px solid #2A1D50;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 0.82em;
+  color: #C4B5FD;
+}
+.prose-purple pre {
+  background: #120C22;
+  border: 1px solid #2A1D50;
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+.prose-purple a { color: #A78BFA; }
+.prose-purple strong { color: #EDE9FE; }

@@ -1,19 +1,20 @@
 """
-In-memory FAISS RAG pipeline using Gemini embeddings.
-One index per agent run — no persistence needed.
+In-memory FAISS RAG pipeline using local HuggingFace embeddings (all-MiniLM-L6-v2).
+No API key required — runs entirely on CPU.
 """
 from typing import Any
 
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 
-from ..config import settings
 from .chunker import chunk_text
 
-_embeddings = GoogleGenerativeAIEmbeddings(
-    model="models/embedding-001",
-    google_api_key=settings.gemini_api_key,
+# Loaded once on first use (~22MB model, CPU-friendly)
+_embeddings = HuggingFaceEmbeddings(
+    model_name="all-MiniLM-L6-v2",
+    model_kwargs={"device": "cpu"},
+    encode_kwargs={"normalize_embeddings": True},
 )
 
 
