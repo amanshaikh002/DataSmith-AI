@@ -1,0 +1,40 @@
+# ── Stage 1: Build React frontend ──────────────────────────────────────────────
+FROM node:20-alpine AS frontend-build
+WORKDIR /app/frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+# ── Stage 2: Python backend + serve static ─────────────────────────────────────
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# System deps:
+#   ffmpeg       → required by openai-whisper for audio decoding
+#   libsm6 / libxext6 / libgl1 → required by EasyOCR / OpenCV
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libsm6 \
+    libxext6 \
+    libgl1-mesa-glx \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python deps (CPU-only torch to keep image small)
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt \
+    --extra-index-url https://download.pytorch.org/whl/cpu
+
+# Copy application code
+COPY backend/app/ ./app/
+
+# Copy compiled React build into /app/static (served by FastAPI)
+COPY --from=frontend-build /app/frontend/dist ./static/
+
+ENV PORT=8000
+
+EXPOSE 8000
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

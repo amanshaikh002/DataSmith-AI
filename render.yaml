@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: data-smith-ai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false          # set manually in Render dashboard
+      - key: CORS_ORIGINS
+        value: https://data-smith-ai.onrender.com
+      - key: MAX_FILE_SIZE_MB
+        value: "50"
+      - key: WHISPER_MODEL
+        value: "base"
+    healthCheckPath: /api/health
+    autoDeploy: true
