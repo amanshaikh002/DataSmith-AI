@@ -22,11 +22,11 @@ YOUTUBE_RE = re.compile(
 )
 
 INTENT_SYSTEM = """You are an intent classifier for a multi-modal AI agent.
-Given the user query and extracted file contents, return a JSON object with:
+Given the user query and extracted file contents, return a JSON object:
 {
   "intent": one of ["summarize","sentiment","explain_code","answer_question","compare_content","transcribe","extract_only"],
   "needs_clarification": true/false,
-  "clarification_question": "..." (only if needs_clarification is true),
+  "clarification_question": "..." (only when needs_clarification is true),
   "plan": ["tool1","tool2",...],
   "detected_urls": ["url1","url2",...]
 }
@@ -34,12 +34,27 @@ Given the user query and extracted file contents, return a JSON object with:
 Available tools: extract_text, fetch_youtube_transcript, fetch_url, summarize,
 analyze_sentiment, explain_code, answer_question, compare_content.
 
-Rules:
-- If the query is missing or too vague (e.g., only files with no text), set needs_clarification=true.
-- Always include extract_text first if files were uploaded.
-- If a YouTube URL is found in any content, add fetch_youtube_transcript.
-- For compare_content, the user must have multiple files AND ask for comparison.
-- Return ONLY valid JSON, no markdown.
+STRICT RULES — read carefully:
+1. Always include "extract_text" first if ANY files were uploaded.
+2. Set needs_clarification=true ONLY when the query is completely empty AND no files are uploaded.
+   - "What is this image?" → needs_clarification=false, intent=answer_question
+   - "Explain" → needs_clarification=false, intent=explain_code (if code detected) or answer_question
+   - "Summarize" → needs_clarification=false, intent=summarize
+   - "What does this say?" → needs_clarification=false, intent=answer_question
+   - ANY question word (what/how/why/who/where/when) → needs_clarification=false
+   - File uploaded + ANY query → needs_clarification=false
+   - File uploaded + NO query → needs_clarification=true (ask what to do with it)
+3. If a YouTube URL is found anywhere, add fetch_youtube_transcript to plan.
+4. For compare_content: only when multiple files uploaded AND user asks for comparison.
+5. Return ONLY valid JSON — no markdown, no code fences.
+
+Common plan patterns:
+- Image + "what/describe/explain" → ["extract_text", "answer_question"]
+- PDF + "summarize" → ["extract_text", "summarize"]
+- PDF + question → ["extract_text", "answer_question"]
+- Audio alone + no query → ["extract_text", "summarize"]
+- Code image + "explain" → ["extract_text", "explain_code"]
+- PDF with YT URL + "summarize YT" → ["extract_text", "fetch_youtube_transcript", "summarize"]
 """
 
 

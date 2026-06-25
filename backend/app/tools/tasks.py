@@ -73,8 +73,17 @@ Return ONLY valid JSON."""
 
 
 def answer_question(question: str, context: str) -> dict:
-    prompt = f"Context:\n{context}\n\nQuestion: {question}\n\nAnswer clearly and concisely."
-    answer = _call("You are a helpful assistant. Answer questions based on the provided context.", prompt)
+    system = (
+        "You are a helpful, knowledgeable assistant. "
+        "If the context contains OCR-extracted text from an image, use it to answer questions about that image. "
+        "If context is empty or minimal, use your own knowledge. "
+        "Answer clearly, directly, and in a friendly tone."
+    )
+    if context and context.strip():
+        prompt = f"Context (extracted from uploaded file):\n{context}\n\nUser question: {question}\n\nAnswer:"
+    else:
+        prompt = question
+    answer = _call(system, prompt)
     return {"answer": answer}
 
 
