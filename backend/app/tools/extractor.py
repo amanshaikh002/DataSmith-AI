@@ -101,37 +101,109 @@ _VAD_RMS_THRESHOLD = 0.002
 _SEGMENT_NOISE_THRESHOLD = 0.55
 
 
-def _load_audio_numpy(file_bytes: bytes, filename: str) -> np.ndarray:
+def _load_wav_direct(file_bytes: bytes) -> np.ndarray:
     """
-    Decode any audio format to Whisper's native format: float32 mono 16kHz.
-    Uses whisper.load_audio() which shells out to ffmpeg — so we write bytes
-    to a temp file, pass the path to ffmpeg, then delete it.
-    Flush is explicit to avoid Windows write-buffering race.
+    Load WAV bytes → float32 mono 16kHz numpy array.
+    Uses Python's built-in `wave` module — zero external dependencies, no ffmpeg.
+    """
+    import wave
+    with wave.open(io.BytesIO(file_bytes), "rb") as wf:
+        n_channels  = wf.getnchannels()
+        sample_width = wf.getsampwidth()
+        sample_rate = wf.getframerate()
+        raw_bytes   = wf.readframes(wf.getnframes())
+
+    # Decode PCM samples
+    if sample_width == 1:
+        pcm = np.frombuffer(raw_bytes, dtype=np.uint8).astype(np.float32) / 128.0 - 1.0
+    elif sample_width == 2:
+        pcm = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sample_width == 4:
+        pcm = np.frombuffer(raw_bytes, dtype=np.int32).astype(np.float32) / 2_147_483_648.0
+    else:
+        raise ValueError(f"Unsupported WAV sample width: {sample_width} bytes")
+
+    # Mix to mono
+    if n_channels > 1:
+        pcm = pcm.reshape(-1, n_channels).mean(axis=1)
+
+    # Resample to 16 kHz (Whisper's native rate)
+    if sample_rate != 16000 and len(pcm) > 0:
+        n_target = int(len(pcm) * 16000 / sample_rate)
+        if n_target > 0:
+            pcm = np.interp(
+                np.linspace(0, len(pcm) - 1, n_target),
+                np.arange(len(pcm)),
+                pcm,
+            ).astype(np.float32)
+
+    return pcm.astype(np.float32)
+
+
+def _load_via_ffmpeg(file_bytes: bytes, filename: str) -> np.ndarray:
+    """
+    Decode non-WAV formats (MP3, M4A, OGG…) via whisper.load_audio → ffmpeg.
+    Writes bytes to a flushed temp file then reads with ffmpeg subprocess.
     """
     import whisper
-
-    suffix = os.path.splitext(filename)[-1].lower() or ".wav"
+    suffix  = os.path.splitext(filename)[-1].lower() or ".mp3"
     tmp_path = None
     try:
-        # NamedTemporaryFile on Windows requires delete=False so the file
-        # can be read by a subprocess (ffmpeg) while it still 'exists'.
         fd, tmp_path = tempfile.mkstemp(suffix=suffix)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(file_bytes)
-                f.flush()
-                os.fsync(f.fileno())     # force OS-level flush before ffmpeg reads
-        except Exception:
-            try: os.close(fd)
-            except Exception: pass
-            raise
-        return whisper.load_audio(tmp_path)   # returns float32 ndarray at 16kHz
+        with os.fdopen(fd, "wb") as f:
+            f.write(file_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        return whisper.load_audio(tmp_path)
     finally:
         if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.unlink(tmp_path)
-            except Exception:
-                pass                          # best-effort cleanup
+            try: os.unlink(tmp_path)
+            except Exception: pass
+
+
+def _load_audio_numpy(file_bytes: bytes, filename: str) -> np.ndarray:
+    """
+    Decode audio bytes → float32 mono 16kHz numpy array.
+
+    Strategy (in priority order):
+      1. WAV  → built-in `wave` module (no ffmpeg, works on Windows)
+      2. Others → whisper.load_audio via ffmpeg
+      3. Any ffmpeg failure → try soundfile as last resort
+    """
+    suffix = os.path.splitext(filename)[-1].lower()
+
+    # WAV: use pure-Python loader — no ffmpeg required
+    if suffix in (".wav", ".wave"):
+        try:
+            return _load_wav_direct(file_bytes)
+        except Exception as wav_err:
+            log.warning(f"Direct WAV decode failed ({wav_err}); falling back to ffmpeg")
+
+    # Non-WAV or WAV fallback: try ffmpeg
+    try:
+        return _load_via_ffmpeg(file_bytes, filename)
+    except Exception as ffmpeg_err:
+        log.warning(f"ffmpeg decode failed ({ffmpeg_err}); trying soundfile")
+
+    # Last resort: soundfile (handles many formats without ffmpeg)
+    try:
+        import soundfile as sf
+        audio, sr = sf.read(io.BytesIO(file_bytes), dtype="float32", always_2d=False)
+        if audio.ndim == 2:
+            audio = audio.mean(axis=1)
+        if sr != 16000:
+            n_target = int(len(audio) * 16000 / sr)
+            audio = np.interp(
+                np.linspace(0, len(audio) - 1, n_target),
+                np.arange(len(audio)), audio,
+            ).astype(np.float32)
+        return audio
+    except Exception as sf_err:
+        raise RuntimeError(
+            f"Could not decode audio '{filename}'. "
+            f"WAV err: {wav_err if suffix in ('.wav','.wave') else 'n/a'} | "   # type: ignore[possibly-undefined]
+            f"ffmpeg err: {ffmpeg_err} | soundfile err: {sf_err}"  # type: ignore[possibly-undefined]
+        )
 
 
 def _rms_vad(audio: np.ndarray) -> tuple[bool, float]:
