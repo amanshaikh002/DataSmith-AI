@@ -21,40 +21,71 @@ YOUTUBE_RE = re.compile(
     r"(https?://)?(www\.)?(youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_\-]{11})"
 )
 
-INTENT_SYSTEM = """You are an intent classifier for a multi-modal AI agent.
-Given the user query and extracted file contents, return a JSON object:
+INTENT_SYSTEM = """You are a precise intent classifier for a multi-modal AI agent.
+
+Return ONLY valid JSON with this exact schema (no markdown, no code fences):
 {
-  "intent": one of ["summarize","sentiment","explain_code","answer_question","compare_content","transcribe","extract_only"],
-  "needs_clarification": true/false,
-  "clarification_question": "..." (only when needs_clarification is true),
-  "plan": ["tool1","tool2",...],
-  "detected_urls": ["url1","url2",...]
+  "intent": "<one of: summarize | sentiment | explain_code | answer_question | compare_content | transcribe | extract_only>",
+  "confidence": <float 0.0–1.0 — your confidence in the intent classification>,
+  "ambiguity_type": "<one of: CLEAR | EMPTY | FILE_NO_TASK | MULTI_INTENT | SCOPE_UNCLEAR>",
+  "needs_clarification": <true | false>,
+  "clarification_question": "<short specific question — ONLY set when needs_clarification is true>",
+  "plan": ["<tool1>", "<tool2>", ...],
+  "detected_urls": ["<url1>", ...]
 }
 
-Available tools: extract_text, fetch_youtube_transcript, fetch_url, summarize,
-analyze_sentiment, explain_code, answer_question, compare_content.
+═══════════════════════════════════════════
+AMBIGUITY TAXONOMY — classify into exactly one type:
+═══════════════════════════════════════════
+• CLEAR        — intent is unambiguous; proceed confidently
+• EMPTY        — no query AND no files provided at all
+• FILE_NO_TASK — file(s) uploaded but zero instruction given (no query text at all)
+• MULTI_INTENT — 2+ tasks are equally plausible from the query (e.g. "analyze this" could be summarize OR sentiment OR explain)
+• SCOPE_UNCLEAR— intent is clear but the scope/target is missing (e.g. "compare" but no indication of what aspect)
 
-STRICT RULES — read carefully:
-1. Always include "extract_text" first if ANY files were uploaded.
-2. Set needs_clarification=true ONLY when the query is completely empty AND no files are uploaded.
-   - "What is this image?" → needs_clarification=false, intent=answer_question
-   - "Explain" → needs_clarification=false, intent=explain_code (if code detected) or answer_question
-   - "Summarize" → needs_clarification=false, intent=summarize
-   - "What does this say?" → needs_clarification=false, intent=answer_question
-   - ANY question word (what/how/why/who/where/when) → needs_clarification=false
-   - File uploaded + ANY query → needs_clarification=false
-   - File uploaded + NO query → needs_clarification=true (ask what to do with it)
-3. If a YouTube URL is found anywhere, add fetch_youtube_transcript to plan.
-4. For compare_content: only when multiple files uploaded AND user asks for comparison.
-5. Return ONLY valid JSON — no markdown, no code fences.
+═══════════════════════════════════════════
+CLARIFICATION RULES — ask ONLY when truly needed:
+═══════════════════════════════════════════
+Set needs_clarification=true ONLY for these exact cases:
+  1. ambiguity_type == EMPTY → ask "What would you like help with?"
+  2. ambiguity_type == FILE_NO_TASK → ask "What should I do with this [file type]? (e.g. summarize, extract text, answer questions)"
+  3. ambiguity_type == MULTI_INTENT AND confidence < 0.55 → ask a short clarifying question listing the 2 options
+  4. ambiguity_type == SCOPE_UNCLEAR AND confidence < 0.60 → ask what specific aspect to focus on
 
-Common plan patterns:
-- Image + "what/describe/explain" → ["extract_text", "answer_question"]
-- PDF + "summarize" → ["extract_text", "summarize"]
-- PDF + question → ["extract_text", "answer_question"]
-- Audio alone + no query → ["extract_text", "summarize"]
-- Code image + "explain" → ["extract_text", "explain_code"]
-- PDF with YT URL + "summarize YT" → ["extract_text", "fetch_youtube_transcript", "summarize"]
+NEVER ask clarification when:
+  • Any question word present (what/how/why/who/where/when/which/can/could/should/is/are/does)
+  • Query contains an explicit action verb (summarize/explain/analyze/extract/transcribe/compare/translate/rewrite/describe/list)
+  • Query length ≥ 4 words
+  • File uploaded AND any non-empty query exists (even 1 word)
+  • Query is a single command word: "Summarize", "Explain", "Translate", "Describe" → CLEAR
+
+═══════════════════════════════════════════
+MINIMUM VIABLE TOOL SEQUENCE (MVT):
+═══════════════════════════════════════════
+Include ONLY tools that are necessary. Never add redundant tools.
+Available tools: extract_text, fetch_youtube_transcript, fetch_url, summarize, analyze_sentiment, explain_code, answer_question, compare_content
+
+MVT patterns (use the shortest sequence that answers the query):
+  • Image + any question           → ["extract_text", "answer_question"]          (2)
+  • Image + "describe/what is"     → ["extract_text", "answer_question"]          (2)
+  • PDF + "summarize"              → ["extract_text", "summarize"]                (2)
+  • PDF + specific question        → ["extract_text", "answer_question"]          (2)
+  • Audio only (no query)          → ["extract_text"]                             (1 — transcription IS the result)
+  • Audio + "summarize"            → ["extract_text", "summarize"]                (2)
+  • Code image/text + "explain"    → ["extract_text", "explain_code"]            (2)
+  • Text query + "sentiment"       → ["analyze_sentiment"]                        (1 — no files)
+  • URL in query + "summarize"     → ["fetch_url", "summarize"]                   (2)
+  • YouTube URL detected           → ["extract_text" (if file), "fetch_youtube_transcript", "summarize"] (2–3)
+  • 2+ files + "compare"           → ["extract_text", "compare_content"]          (2)
+  • Plain text Q&A (no files)      → ["answer_question"]                          (1)
+
+RULES:
+  1. Always include "extract_text" FIRST if ANY files were uploaded.
+  2. Add "fetch_youtube_transcript" only when a YouTube URL is detected.
+  3. "explain_code" already detects bugs and complexity — never add a separate "summarize" after it.
+  4. Max 3 tools for single-task; max 4 tools for cross-input chains (e.g. PDF→YT URL→summarize).
+  5. "answer_question" and "summarize" are MUTUALLY EXCLUSIVE — pick the one that fits the query.
+  6. Return ONLY valid JSON — no markdown, no explanation text.
 """
 
 
@@ -63,28 +94,71 @@ def _event(state: AgentState, type_: str, **data) -> None:
 
 
 def extract_inputs_node(state: AgentState) -> AgentState:
-    """OCR images, parse PDFs, transcribe audio for all uploaded files."""
+    """
+    OCR images, parse PDFs, transcribe audio for all uploaded files.
+    Always emits an 'extracted' SSE event per file — even on failure or silence.
+    Audio returns a rich dict; others return plain text.
+    """
     extracted: Dict[str, str] = {}
+    audio_metadata: Dict[str, Any] = {}   # {filename: transcription metadata dict}
+
     for filename, file_bytes in state.get("raw_files", {}).items():
         ftype = state["file_types"].get(filename, "text")
         t0 = time.time()
+        text = ""
+        event_extra: Dict[str, Any] = {}
+
         try:
             if ftype == "image":
                 text = ocr_image(file_bytes)
+
             elif ftype == "pdf":
                 text = extract_pdf(file_bytes)
+
             elif ftype == "audio":
-                text = transcribe_audio(file_bytes, filename)
+                meta = transcribe_audio(file_bytes, filename)   # always returns dict
+                text = meta.get("text", "")
+                audio_metadata[filename] = meta
+                event_extra = {
+                    "language":   meta.get("language", "unknown"),
+                    "duration_s": meta.get("duration_s", 0),
+                    "confidence": meta.get("confidence", 0.0),
+                    "vad":        meta.get("vad", "unknown"),
+                    "word_count": meta.get("word_count", 0),
+                }
+                # If silence or error, still produce a descriptive placeholder
+                if not text:
+                    vad = meta.get("vad", "unknown")
+                    if vad == "silence":
+                        text = "[Audio contains silence — no speech detected]"
+                    elif "error" in vad:
+                        text = f"[Audio extraction error: {meta.get('error', 'unknown')}]"
+                    else:
+                        text = "[Audio transcription produced no text]"
+
             else:
                 text = file_bytes.decode("utf-8", errors="replace")
-            duration = round((time.time() - t0) * 1000)
-            extracted[filename] = text
-            _event(state, "extracted", file=filename, text=text[:500], duration_ms=duration)
+
         except Exception as exc:
-            extracted[filename] = f"[Extraction failed: {exc}]"
+            text = f"[Extraction failed: {exc}]"
             _event(state, "error", message=f"Could not extract {filename}: {exc}", recoverable=True)
 
+        duration_ms = round((time.time() - t0) * 1000)
+        extracted[filename] = text
+
+        # Always emit extracted event — guaranteed regardless of outcome
+        _event(state, "extracted",
+               file=filename,
+               text=text[:500],
+               file_type=ftype,
+               duration_ms=duration_ms,
+               **event_extra)
+
     state["extracted_texts"] = extracted
+
+    # Store audio metadata for downstream nodes
+    if audio_metadata:
+        state.setdefault("_audio_metadata", {}).update(audio_metadata)   # type: ignore[attr-defined]
 
     # Detect YouTube URLs across all extracted text + user query
     combined = state.get("user_query", "") + " " + " ".join(extracted.values())
@@ -102,33 +176,98 @@ def build_rag_index_node(state: AgentState) -> AgentState:
     return state
 
 
+# Heuristic signals that always mean "intent is clear — never ask for clarification"
+_QUESTION_WORDS = re.compile(
+    r"\b(what|how|why|who|where|when|which|can|could|should|is|are|does|do|will|would|explain|summarize|describe|analyze|list|compare|translate|rewrite|extract|transcribe|tell|show|give|find)\b",
+    re.IGNORECASE,
+)
+_ACTION_VERBS = re.compile(
+    r"\b(summarize|explain|analyze|extract|transcribe|compare|translate|rewrite|describe|list|identify|check|review|parse|read|find|highlight)\b",
+    re.IGNORECASE,
+)
+
+
+def _heuristic_is_clear(query: str, has_files: bool) -> bool:
+    """Return True when heuristics guarantee no clarification is needed."""
+    q = query.strip()
+    if not q:
+        return False
+    # Any question word or action verb → clear
+    if _QUESTION_WORDS.search(q) or _ACTION_VERBS.search(q):
+        return True
+    # ≥4 words with files → clear
+    if has_files and len(q.split()) >= 4:
+        return True
+    # Single command word (≥3 chars) + files → clear
+    if has_files and len(q.split()) == 1 and len(q) >= 3:
+        return True
+    return False
+
+
 def detect_intent_node(state: AgentState) -> AgentState:
-    """Use Gemini to classify intent and produce the tool plan."""
+    """Classify intent, ambiguity type, confidence; produce minimum viable tool plan."""
+    query = state.get("user_query", "").strip()
+    has_files = bool(state.get("raw_files"))
     extracted_summary = "\n".join(
-        f"[{fn}]: {txt[:300]}..." for fn, txt in state.get("extracted_texts", {}).items()
+        f"[{fn}] ({state['file_types'].get(fn,'?')}): {txt[:400]}..."
+        for fn, txt in state.get("extracted_texts", {}).items()
     )
-    user_msg = f"User query: {state.get('user_query', '')}\n\nExtracted content:\n{extracted_summary}"
+
+    user_msg = (
+        f"Files uploaded: {list(state.get('raw_files', {}).keys()) or 'none'}\n"
+        f"User query: \"{query or '(empty)'}\"\n\n"
+        f"Extracted content preview:\n{extracted_summary or '(none)'}"
+    )
     if state.get("detected_urls"):
-        user_msg += f"\n\nDetected URLs: {', '.join(state['detected_urls'])}"
+        user_msg += f"\n\nDetected YouTube/URLs: {', '.join(state['detected_urls'])}"
 
     response = _llm.invoke([SystemMessage(content=INTENT_SYSTEM), HumanMessage(content=user_msg)])
     try:
         parsed = json.loads(response.content)
     except json.JSONDecodeError:
-        # Fallback: extract JSON from response
-        match = re.search(r"\{.*\}", response.content, re.DOTALL)
+        match = re.search(r"\{.*?\}", response.content, re.DOTALL)
         parsed = json.loads(match.group(0)) if match else {}
 
-    state["intent"] = parsed.get("intent", "answer_question")
-    state["needs_clarification"] = parsed.get("needs_clarification", False)
-    state["clarification_question"] = parsed.get("clarification_question", "")
-    state["plan"] = parsed.get("plan", ["answer_question"])
+    # Pull out structured fields
+    intent      = parsed.get("intent", "answer_question")
+    confidence  = float(parsed.get("confidence", 0.8))
+    ambiguity   = parsed.get("ambiguity_type", "CLEAR")
+    needs_clar  = bool(parsed.get("needs_clarification", False))
+    clar_q      = parsed.get("clarification_question", "")
+    plan        = parsed.get("plan", ["answer_question"])
 
-    # Merge detected URLs from LLM with regex-found ones
+    # ── Heuristic override: never ask if signals are unambiguously clear ──
+    if _heuristic_is_clear(query, has_files):
+        needs_clar = False
+        ambiguity  = "CLEAR"
+        confidence = max(confidence, 0.75)
+
+    # ── Safety: force clarification for genuine edge cases ──
+    if not query and not has_files:
+        needs_clar = True
+        ambiguity  = "EMPTY"
+        clar_q     = "What would you like help with? You can type a question or attach a file."
+
+    # ── Ensure extract_text is first when files present ──
+    if has_files and plan and plan[0] != "extract_text":
+        plan = ["extract_text"] + [t for t in plan if t != "extract_text"]
+
+    # ── Enforce MVT cap ──
+    max_tools = 4 if len(state.get("raw_files", {})) > 1 else 3
+    plan = plan[:max_tools]
+
+    state["intent"]              = intent
+    state["intent_confidence"]   = confidence
+    state["ambiguity_type"]      = ambiguity
+    state["needs_clarification"] = needs_clar
+    state["clarification_question"] = clar_q
+    state["plan"]                = plan
+
+    # Merge URLs
     llm_urls = parsed.get("detected_urls", [])
     state["detected_urls"] = list(set(state.get("detected_urls", []) + llm_urls))
 
-    _event(state, "plan", steps=state["plan"])
+    _event(state, "plan", steps=plan)
     return state
 
 
@@ -140,16 +279,33 @@ def ask_followup_node(state: AgentState) -> AgentState:
 
 
 def plan_tools_node(state: AgentState) -> AgentState:
-    """Estimate cost and emit the cost event."""
-    # Rough token estimate: 4 chars ≈ 1 token
+    """Validate MVT plan, estimate cost, emit cost event."""
+    plan   = state.get("plan", [])
+    intent = state.get("intent", "")
+
+    # ── MVT deduplication: remove consecutive duplicates ──
+    seen: list = []
+    for t in plan:
+        if not seen or seen[-1] != t:
+            seen.append(t)
+    state["plan"] = seen
+
+    # ── MVT mutual-exclusion: answer_question vs summarize ──
+    if "answer_question" in seen and "summarize" in seen:
+        # Keep the one that matches intent
+        if intent == "summarize":
+            state["plan"] = [t for t in seen if t != "answer_question"]
+        else:
+            state["plan"] = [t for t in seen if t != "summarize"]
+
+    # ── Cost estimate ──
     all_text = state.get("user_query", "") + " ".join(state.get("extracted_texts", {}).values())
-    estimated_input_tokens = len(all_text) // 4
-    estimated_output_tokens = 400
-    state["tokens_input"] = estimated_input_tokens
+    estimated_input_tokens  = max(len(all_text) // 4, 50)
+    estimated_output_tokens = 450
+    state["tokens_input"]  = estimated_input_tokens
     state["tokens_output"] = estimated_output_tokens
     _event(
-        state,
-        "cost",
+        state, "cost",
         tokens=estimated_input_tokens + estimated_output_tokens,
         estimate=f"Free tier ({settings.groq_model})",
     )
@@ -192,26 +348,95 @@ def execute_tools_node(state: AgentState) -> AgentState:
 
 
 def synthesize_node(state: AgentState) -> AgentState:
-    """Combine all tool results into a final text response using Gemini."""
+    """Combine all tool results into a final text response."""
     tool_results = state.get("tool_results", {})
-    rag_context = state.get("rag_context", "")
-    extracted = state.get("extracted_texts", {})
+    rag_context  = state.get("rag_context", "")
+    extracted    = state.get("extracted_texts", {})
+    audio_meta   = state.get("_audio_metadata", {})   # type: ignore[attr-defined]
+    file_types   = state.get("file_types", {})
+
+    # ── Check if audio was the primary input ─────────────────────────────────
+    audio_files = [fn for fn, ft in file_types.items() if ft == "audio"]
+    has_audio   = bool(audio_files)
 
     context_parts = []
-    if extracted:
-        context_parts.append("### Extracted Content\n" + "\n".join(f"[{fn}]: {txt[:1000]}" for fn, txt in extracted.items()))
+
+    # ── Audio transcript section (rich metadata) ──────────────────────────────
+    if has_audio and audio_meta:
+        for fn in audio_files:
+            meta = audio_meta.get(fn, {})
+            transcript_text = extracted.get(fn, "")
+            is_real_transcript = meta.get("vad") == "speech" and meta.get("word_count", 0) > 0
+
+            audio_section = f"### Audio Transcription: {fn}\n"
+            audio_section += f"- Duration: {meta.get('duration_s', '?')}s\n"
+            audio_section += f"- Language detected: {meta.get('language', 'unknown').upper()}\n"
+            audio_section += f"- Confidence: {int(meta.get('confidence', 0) * 100)}%\n"
+            audio_section += f"- VAD status: {meta.get('vad', 'unknown')}\n"
+            audio_section += f"- Words transcribed: {meta.get('word_count', 0)}\n"
+
+            if is_real_transcript:
+                audio_section += f"\nFull transcript:\n{transcript_text}\n"
+                # Include first few timestamped segments
+                segs = meta.get("segments", [])[:5]
+                if segs:
+                    audio_section += "\nFirst segments (with timestamps):\n"
+                    for s in segs:
+                        audio_section += f"  [{s['start']:.1f}s → {s['end']:.1f}s] {s['text']} (conf: {s['confidence']})\n"
+            else:
+                audio_section += f"\nTranscript: {transcript_text}\n"
+
+            context_parts.append(audio_section)
+
+    # ── Other extracted content ───────────────────────────────────────────────
+    non_audio_extracted = {fn: txt for fn, txt in extracted.items() if file_types.get(fn) != "audio"}
+    if non_audio_extracted:
+        context_parts.append(
+            "### Extracted Content\n" +
+            "\n".join(f"[{fn}]: {txt[:1000]}" for fn, txt in non_audio_extracted.items())
+        )
+
     if rag_context:
         context_parts.append(f"### Relevant Document Sections\n{rag_context}")
+
     if tool_results:
         context_parts.append("### Tool Results\n" + json.dumps(tool_results, indent=2))
+
+    # ── Build synthesis prompt ────────────────────────────────────────────────
+    if has_audio and audio_meta:
+        any_real = any(
+            m.get("vad") == "speech" and m.get("word_count", 0) > 0
+            for m in audio_meta.values()
+        )
+        if any_real:
+            task_instruction = (
+                "The user uploaded an audio file that has been transcribed. "
+                "Provide:\n"
+                "1. A **1-sentence summary** of the audio content\n"
+                "2. **3 key points** from the transcript (as bullet list)\n"
+                "3. A **5-sentence detailed summary** paragraph\n"
+                "4. A **Transcript Details** section showing: language, duration, confidence, word count\n"
+                "Use markdown. Be specific about the audio content."
+            )
+        else:
+            task_instruction = (
+                "The audio transcription produced no speech. "
+                "Explain clearly that the audio appears to be silent or contains no recognizable speech. "
+                "Show the audio metadata (duration, VAD status). "
+                "Suggest the user verify the audio file has audible speech."
+            )
+    else:
+        task_instruction = (
+            "Based on all the above, provide a clear, well-formatted text response to the user's query. "
+            "Use markdown formatting where helpful (bullets, bold, headers). "
+            "If summarizing: include 1-line summary, 3 bullet points, 5-sentence paragraph."
+        )
 
     synthesis_prompt = f"""User query: {state.get('user_query', '')}
 
 {chr(10).join(context_parts)}
 
-Based on all the above, provide a clear, well-formatted text response to the user's query.
-Output text only. No JSON. Use markdown formatting where helpful (bullets, bold, headers).
-If the result includes a summary, use: 1-line summary, then 3 bullet points, then 5-sentence paragraph.
+TASK: {task_instruction}
 """
     response = _llm.invoke([HumanMessage(content=synthesis_prompt)])
     state["final_response"] = response.content

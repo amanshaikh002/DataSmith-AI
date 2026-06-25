@@ -1,0 +1,359 @@
+[
+  {
+    "tc_id": "TC1",
+    "name": "Image/PDF Text Extraction",
+    "passed": true,
+    "score": 100,
+    "max_score": 100,
+    "pct": 100.0,
+    "latency_ms": 3442,
+    "tools": [
+      "extract_text",
+      "summarize"
+    ],
+    "checks": [
+      {
+        "name": "extract_text tool fired",
+        "passed": true,
+        "pts": 30,
+        "max": 30
+      },
+      {
+        "name": "extracted SSE event received",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": "response references invoice",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": "no clarification asked",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      },
+      {
+        "name": "image extract_text fires",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      }
+    ]
+  },
+  {
+    "tc_id": "TC2",
+    "name": "YouTube Transcript Fetching",
+    "passed": true,
+    "score": 100,
+    "max_score": 100,
+    "pct": 100.0,
+    "latency_ms": 3287,
+    "tools": [
+      "fetch_youtube_transcript",
+      "summarize"
+    ],
+    "checks": [
+      {
+        "name": "fetch_youtube_transcript fired",
+        "passed": true,
+        "pts": 35,
+        "max": 35
+      },
+      {
+        "name": "non-empty response after fetch",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": "no clarification on YT query",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      },
+      {
+        "name": "URL in PDF: extract_text fires",
+        "passed": true,
+        "pts": 15,
+        "max": 15
+      },
+      {
+        "name": "URL in PDF: YT fetch fires",
+        "passed": true,
+        "pts": 15,
+        "max": 15
+      }
+    ]
+  },
+  {
+    "tc_id": "TC3",
+    "name": "Conversational Answering",
+    "passed": true,
+    "score": 100,
+    "max_score": 100,
+    "pct": 100.0,
+    "latency_ms": 8885,
+    "tools": [
+      "answer_question"
+    ],
+    "checks": [
+      {
+        "name": "non-empty substantive response",
+        "passed": true,
+        "pts": 30,
+        "max": 30
+      },
+      {
+        "name": "ML keywords in response",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": "no clarification on clear question",
+        "passed": true,
+        "pts": 20,
+        "max": 20
+      },
+      {
+        "name": "no extraction tools for plain query",
+        "passed": true,
+        "pts": 15,
+        "max": 15
+      },
+      {
+        "name": "factual question answered correctly",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      }
+    ]
+  },
+  {
+    "tc_id": "TC4",
+    "name": "Summarization (1-line + bullets + 5s)",
+    "passed": true,
+    "score": 100,
+    "max_score": 100,
+    "pct": 100.0,
+    "latency_ms": 8278,
+    "tools": [
+      "extract_text",
+      "summarize"
+    ],
+    "checks": [
+      {
+        "name": "summarize tool fired",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": ">=3 bullet points in response",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": ">=4 sentences in response",
+        "passed": true,
+        "pts": 20,
+        "max": 20
+      },
+      {
+        "name": "response references AI/ML content",
+        "passed": true,
+        "pts": 20,
+        "max": 20
+      },
+      {
+        "name": "no clarification on 'summarize'",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      }
+    ]
+  },
+  {
+    "tc_id": "TC5",
+    "name": "Sentiment Analysis",
+    "passed": true,
+    "score": 80,
+    "max_score": 100,
+    "pct": 80.0,
+    "latency_ms": 8726,
+    "tools": [
+      "analyze_sentiment"
+    ],
+    "checks": [
+      {
+        "name": "analyze_sentiment tool fired",
+        "passed": true,
+        "pts": 30,
+        "max": 30
+      },
+      {
+        "name": "negative label detected",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": "confidence score present",
+        "passed": false,
+        "pts": 0,
+        "max": 20
+      },
+      {
+        "name": "justification present",
+        "passed": true,
+        "pts": 15,
+        "max": 15
+      },
+      {
+        "name": "no clarification on sentiment",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      }
+    ]
+  },
+  {
+    "tc_id": "TC6",
+    "name": "Code Explanation + Bug Detection",
+    "passed": true,
+    "score": 100,
+    "max_score": 100,
+    "pct": 100.0,
+    "latency_ms": 18650,
+    "tools": [
+      "explain_code"
+    ],
+    "checks": [
+      {
+        "name": "explain_code tool fired",
+        "passed": true,
+        "pts": 30,
+        "max": 30
+      },
+      {
+        "name": "code explanation present",
+        "passed": true,
+        "pts": 20,
+        "max": 20
+      },
+      {
+        "name": "bug(s) detected",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": "time complexity mentioned",
+        "passed": true,
+        "pts": 15,
+        "max": 15
+      },
+      {
+        "name": "no clarification on 'Explain'",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      }
+    ]
+  },
+  {
+    "tc_id": "TC7",
+    "name": "Audio Transcription + Summary",
+    "passed": true,
+    "score": 80,
+    "max_score": 100,
+    "pct": 80.0,
+    "latency_ms": 12181,
+    "tools": [
+      "extract_text",
+      "summarize"
+    ],
+    "checks": [
+      {
+        "name": "extract_text fires for audio",
+        "passed": true,
+        "pts": 30,
+        "max": 30
+      },
+      {
+        "name": "summarize fires after transcription",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": "extracted SSE event for audio file",
+        "passed": false,
+        "pts": 0,
+        "max": 20
+      },
+      {
+        "name": "agent handles silent audio gracefully",
+        "passed": true,
+        "pts": 15,
+        "max": 15
+      },
+      {
+        "name": "no clarification with query",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      }
+    ]
+  },
+  {
+    "tc_id": "TC8",
+    "name": "Cross-Input Reasoning",
+    "passed": true,
+    "score": 85,
+    "max_score": 100,
+    "pct": 85.0,
+    "latency_ms": 7754,
+    "tools": [
+      "extract_text",
+      "compare_content"
+    ],
+    "checks": [
+      {
+        "name": "extract_text fires",
+        "passed": true,
+        "pts": 30,
+        "max": 30
+      },
+      {
+        "name": "compare_content fires",
+        "passed": true,
+        "pts": 25,
+        "max": 25
+      },
+      {
+        "name": "both files extracted",
+        "passed": true,
+        "pts": 20,
+        "max": 20
+      },
+      {
+        "name": "response spans both documents",
+        "passed": false,
+        "pts": 0,
+        "max": 15
+      },
+      {
+        "name": "no clarification for compare",
+        "passed": true,
+        "pts": 10,
+        "max": 10
+      }
+    ]
+  }
+]

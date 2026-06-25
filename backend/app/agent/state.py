@@ -16,8 +16,14 @@ class AgentState(TypedDict):
     tool_results: Dict[str, Any]          # {tool_name: result_dict}
     needs_clarification: bool
     clarification_question: str
+    # Structured ambiguity classification (CLEAR | EMPTY | FILE_NO_TASK | MULTI_INTENT | SCOPE_UNCLEAR)
+    ambiguity_type: str
+    # LLM confidence in intent classification 0.0–1.0
+    intent_confidence: float
     final_response: str
     tokens_input: int
     tokens_output: int
     session_id: Optional[str]
     events: List[Dict[str, Any]]          # SSE events buffer
+    # Audio transcription metadata per file: {filename: {language, duration_s, confidence, vad, segments, ...}}
+    _audio_metadata: Dict[str, Any]

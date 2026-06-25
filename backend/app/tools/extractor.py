@@ -1,8 +1,16 @@
 """
 Local extraction: EasyOCR for images, PyMuPDF for PDFs, Whisper for audio.
 No external API calls — fully free and offline.
+
+Audio pipeline (modern methodology):
+  1. Decode audio bytes → numpy float32 array at 16kHz (Whisper native)
+  2. RMS-based VAD — skip if silence
+  3. Whisper transcribe on numpy array (no temp-file path issues)
+  4. Segment-level confidence filter (no_speech_prob threshold)
+  5. Return rich dict: text, language, duration, segments, vad, confidence
 """
 import io
+import logging
 import os
 import tempfile
 from typing import Optional
@@ -14,7 +22,10 @@ from PIL import Image
 
 from ..config import settings
 
-# Lazy singletons — loaded once on first use
+log = logging.getLogger(__name__)
+
+# ── Lazy singletons ───────────────────────────────────────────────────────────
+
 _ocr_reader: Optional[easyocr.Reader] = None
 _whisper_model = None
 
@@ -31,11 +42,15 @@ def _get_whisper_model():
     if _whisper_model is None:
         try:
             import whisper
+            log.info(f"Loading Whisper model: {settings.whisper_model}")
             _whisper_model = whisper.load_model(settings.whisper_model)
+            log.info("Whisper model loaded")
         except ImportError:
-            raise RuntimeError("openai-whisper is not installed. Run: pip install openai-whisper")
+            raise RuntimeError("openai-whisper not installed. Run: pip install openai-whisper")
     return _whisper_model
 
+
+# ── Image OCR ─────────────────────────────────────────────────────────────────
 
 def ocr_image(file_bytes: bytes) -> str:
     """Extract text from an image using EasyOCR."""
@@ -46,49 +61,216 @@ def ocr_image(file_bytes: bytes) -> str:
     return "\n".join(results).strip()
 
 
+# ── PDF extraction ────────────────────────────────────────────────────────────
+
 def extract_pdf(file_bytes: bytes) -> str:
     """
-    Extract text from a PDF using PyMuPDF.
-    Falls back to EasyOCR page-by-page for scanned (image-only) PDFs.
+    Extract text from PDF using PyMuPDF.
+    Falls back to EasyOCR per-page for scanned (image-only) PDFs.
     """
-    import logging
-    log = logging.getLogger(__name__)
-
     doc = fitz.open(stream=file_bytes, filetype="pdf")
-    log.info(f"PDF opened: {doc.page_count} pages, {len(file_bytes)} bytes")
+    log.info(f"PDF: {doc.page_count} pages, {len(file_bytes)} bytes")
 
     pages_text = []
     for i, page in enumerate(doc):
         text = page.get_text("text").strip()
-        log.info(f"  Page {i+1}: {len(text)} chars of text")
+        log.info(f"  Page {i+1}: {len(text)} chars")
         if text:
             pages_text.append(text)
         else:
-            # Scanned page — render at 2x scale and OCR
-            log.info(f"  Page {i+1}: no text, running EasyOCR fallback")
+            log.info(f"  Page {i+1}: running EasyOCR fallback")
             mat = fitz.Matrix(2, 2)
             pix = page.get_pixmap(matrix=mat)
-            img_bytes = pix.tobytes("png")
-            ocr_result = ocr_image(img_bytes)
-            log.info(f"  Page {i+1}: OCR returned {len(ocr_result)} chars")
+            ocr_result = ocr_image(pix.tobytes("png"))
+            log.info(f"  Page {i+1}: OCR → {len(ocr_result)} chars")
             if ocr_result:
                 pages_text.append(ocr_result)
 
     doc.close()
     result = "\n\n".join(pages_text).strip()
-    log.info(f"PDF extraction complete: {len(result)} total chars")
+    log.info(f"PDF total: {len(result)} chars")
     return result
 
 
-def transcribe_audio(file_bytes: bytes, filename: str) -> str:
-    """Transcribe audio using local OpenAI Whisper model."""
-    model = _get_whisper_model()
-    suffix = os.path.splitext(filename)[-1] or ".mp3"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(file_bytes)
-        tmp_path = tmp.name
+# ── Audio transcription (modern pipeline) ────────────────────────────────────
+
+# Silence threshold: RMS below this → no speech
+_VAD_RMS_THRESHOLD = 0.002
+
+# Whisper segment confidence threshold: segments with no_speech_prob above this are dropped
+_SEGMENT_NOISE_THRESHOLD = 0.55
+
+
+def _load_audio_numpy(file_bytes: bytes, filename: str) -> np.ndarray:
+    """
+    Decode any audio format to Whisper's native format: float32 mono 16kHz.
+    Uses whisper.load_audio() which shells out to ffmpeg — so we write bytes
+    to a temp file, pass the path to ffmpeg, then delete it.
+    Flush is explicit to avoid Windows write-buffering race.
+    """
+    import whisper
+
+    suffix = os.path.splitext(filename)[-1].lower() or ".wav"
+    tmp_path = None
     try:
-        result = model.transcribe(tmp_path, fp16=False)
-        return result["text"].strip()
+        # NamedTemporaryFile on Windows requires delete=False so the file
+        # can be read by a subprocess (ffmpeg) while it still 'exists'.
+        fd, tmp_path = tempfile.mkstemp(suffix=suffix)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(file_bytes)
+                f.flush()
+                os.fsync(f.fileno())     # force OS-level flush before ffmpeg reads
+        except Exception:
+            try: os.close(fd)
+            except Exception: pass
+            raise
+        return whisper.load_audio(tmp_path)   # returns float32 ndarray at 16kHz
     finally:
-        os.unlink(tmp_path)
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass                          # best-effort cleanup
+
+
+def _rms_vad(audio: np.ndarray) -> tuple[bool, float]:
+    """
+    Simple energy-based VAD.
+    Returns (has_speech: bool, rms: float).
+    Computes RMS over 100ms frames, keeps the top 10% loudest frames.
+    """
+    frame_len = 1600   # 100ms at 16kHz
+    if len(audio) < frame_len:
+        rms = float(np.sqrt(np.mean(audio ** 2)))
+        return rms >= _VAD_RMS_THRESHOLD, rms
+
+    frames = [audio[i:i+frame_len] for i in range(0, len(audio) - frame_len, frame_len)]
+    frame_rms = [float(np.sqrt(np.mean(f ** 2))) for f in frames]
+    # Top 10% loudest frames
+    top_n = max(1, len(frame_rms) // 10)
+    top_rms = float(np.mean(sorted(frame_rms, reverse=True)[:top_n]))
+    return top_rms >= _VAD_RMS_THRESHOLD, top_rms
+
+
+def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
+    """
+    Transcribe audio with modern methodology:
+      1. Decode to numpy (ffmpeg, any format)
+      2. RMS VAD — return early on silence
+      3. Whisper transcription on numpy array
+      4. Segment-level confidence filter
+      5. Return rich result dict
+
+    Returns:
+        {
+            "text": str,              # cleaned transcript
+            "language": str,          # detected language code
+            "duration_s": float,      # audio duration in seconds
+            "segments": list[dict],   # [{start, end, text, confidence}, ...]
+            "vad": str,               # "speech" | "silence" | "low_confidence"
+            "confidence": float,      # 0.0–1.0 average segment confidence
+            "word_count": int,
+        }
+    """
+    model = _get_whisper_model()
+
+    # ── Step 1: Decode audio ──────────────────────────────────────────────────
+    try:
+        audio = _load_audio_numpy(file_bytes, filename)
+    except Exception as exc:
+        log.error(f"Audio decode failed for {filename}: {exc}")
+        return {
+            "text": "",
+            "language": "unknown",
+            "duration_s": 0.0,
+            "segments": [],
+            "vad": "decode_error",
+            "confidence": 0.0,
+            "word_count": 0,
+            "error": str(exc),
+        }
+
+    duration_s = len(audio) / 16000
+    log.info(f"Audio loaded: {filename} → {duration_s:.1f}s at 16kHz")
+
+    # ── Step 2: VAD check ─────────────────────────────────────────────────────
+    has_speech, rms = _rms_vad(audio)
+    log.info(f"VAD: rms={rms:.5f}, has_speech={has_speech}")
+
+    if not has_speech:
+        log.info("VAD: silence detected — skipping Whisper")
+        return {
+            "text": "",
+            "language": "unknown",
+            "duration_s": duration_s,
+            "segments": [],
+            "vad": "silence",
+            "confidence": 0.0,
+            "word_count": 0,
+        }
+
+    # ── Step 3: Whisper transcription on numpy array ──────────────────────────
+    try:
+        result = model.transcribe(
+            audio,           # pass numpy array — no temp file needed at this stage
+            fp16=False,
+            language=None,   # auto-detect
+            task="transcribe",
+            verbose=False,
+            condition_on_previous_text=True,
+        )
+    except Exception as exc:
+        log.error(f"Whisper transcription failed: {exc}")
+        return {
+            "text": "",
+            "language": "unknown",
+            "duration_s": duration_s,
+            "segments": [],
+            "vad": "transcription_error",
+            "confidence": 0.0,
+            "word_count": 0,
+            "error": str(exc),
+        }
+
+    detected_lang = result.get("language", "unknown")
+    log.info(f"Whisper: language={detected_lang}, {len(result.get('segments', []))} segments")
+
+    # ── Step 4: Segment confidence filter ────────────────────────────────────
+    raw_segments = result.get("segments", [])
+    good_segments = []
+    for seg in raw_segments:
+        no_speech_prob = seg.get("no_speech_prob", 0.0)
+        if no_speech_prob < _SEGMENT_NOISE_THRESHOLD:
+            good_segments.append({
+                "start":      round(seg["start"], 2),
+                "end":        round(seg["end"], 2),
+                "text":       seg["text"].strip(),
+                "confidence": round(1.0 - no_speech_prob, 2),
+            })
+
+    log.info(f"Segments: {len(raw_segments)} raw → {len(good_segments)} after confidence filter")
+
+    # ── Step 5: Build clean text ──────────────────────────────────────────────
+    if good_segments:
+        clean_text = " ".join(s["text"] for s in good_segments).strip()
+        avg_conf = round(sum(s["confidence"] for s in good_segments) / len(good_segments), 2)
+        vad_label = "speech"
+    else:
+        # All segments filtered — use raw text but mark as low_confidence
+        clean_text = result.get("text", "").strip()
+        avg_conf = 0.1
+        vad_label = "low_confidence"
+
+    word_count = len(clean_text.split()) if clean_text else 0
+    log.info(f"Transcription: {word_count} words, avg_confidence={avg_conf}, vad={vad_label}")
+
+    return {
+        "text":       clean_text,
+        "language":   detected_lang,
+        "duration_s": round(duration_s, 1),
+        "segments":   good_segments[:30],   # cap at 30 segments
+        "vad":        vad_label,
+        "confidence": avg_conf,
+        "word_count": word_count,
+    }
