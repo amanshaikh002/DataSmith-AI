@@ -6,14 +6,18 @@ services:
     plan: free
     envVars:
       - key: GEMINI_API_KEY
-        sync: false          # set manually in Render dashboard
+        sync: false          # get free key at https://aistudio.google.com/app/apikey
+      - key: GEMINI_MODEL
+        value: "gemini-2.0-flash"
+      - key: GROQ_API_KEY
+        sync: false          # optional fallback — https://console.groq.com
+      - key: GROQ_MODEL
+        value: "llama-3.3-70b-versatile"
       - key: CORS_ORIGINS
         value: https://data-smith-ai.onrender.com
       - key: MAX_FILE_SIZE_MB
         value: "50"
       - key: WHISPER_MODEL
         value: "base"
-      - key: GEMINI_MODEL
-        value: "gemini-2.0-flash"
     healthCheckPath: /api/health
     autoDeploy: true

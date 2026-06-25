@@ -3,15 +3,26 @@ LLM-backed task tools: summarize, sentiment, explain_code, answer_question, comp
 All use Gemini 1.5 Flash.
 """
 from langchain_groq import ChatGroq
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..config import settings
 
-_llm = ChatGroq(
-    model=settings.groq_model,
-    groq_api_key=settings.groq_api_key,
-    temperature=0.2,
-)
+
+def _build_llm():
+    if settings.use_gemini:
+        return ChatGoogleGenerativeAI(
+            model=settings.gemini_model,
+            google_api_key=settings.gemini_api_key,
+            temperature=0.2,
+        )
+    return ChatGroq(
+        model=settings.groq_model,
+        groq_api_key=settings.groq_api_key,
+        temperature=0.2,
+    )
+
+_llm = _build_llm()
 
 
 def _call(system: str, user: str) -> str:

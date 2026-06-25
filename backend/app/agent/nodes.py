@@ -4,6 +4,7 @@ import time
 from typing import Any, Dict
 
 from langchain_groq import ChatGroq
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..config import settings
@@ -11,11 +12,20 @@ from ..tools.extractor import ocr_image, extract_pdf, transcribe_audio
 from ..rag.pipeline import build_index, retrieve
 from .state import AgentState
 
-_llm = ChatGroq(
-    model=settings.groq_model,
-    groq_api_key=settings.groq_api_key,
-    temperature=0.2,
-)
+def _build_llm():
+    if settings.use_gemini:
+        return ChatGoogleGenerativeAI(
+            model=settings.gemini_model,
+            google_api_key=settings.gemini_api_key,
+            temperature=0.2,
+        )
+    return ChatGroq(
+        model=settings.groq_model,
+        groq_api_key=settings.groq_api_key,
+        temperature=0.2,
+    )
+
+_llm = _build_llm()
 
 YOUTUBE_RE = re.compile(
     r"(https?://)?(www\.)?(youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_\-]{11})"
@@ -278,10 +288,24 @@ def ask_followup_node(state: AgentState) -> AgentState:
     return state
 
 
+_SUMMARIZE_WORDS = re.compile(r"\b(summarize|summarise|summary|summari[sz]ation|overview|recap)\b", re.IGNORECASE)
+
+
 def plan_tools_node(state: AgentState) -> AgentState:
     """Validate MVT plan, estimate cost, emit cost event."""
     plan   = state.get("plan", [])
     intent = state.get("intent", "")
+    query  = state.get("user_query", "")
+    file_types = state.get("file_types", {})
+
+    # ── Heuristic override: if user explicitly asks to summarize + has any file,
+    #    always include summarize — even if audio is silent or transcription failed.
+    has_files = bool(file_types)
+    if has_files and _SUMMARIZE_WORDS.search(query) and "summarize" not in plan:
+        if "extract_text" in plan:
+            plan.insert(plan.index("extract_text") + 1, "summarize")
+        else:
+            plan.append("summarize")
 
     # ── MVT deduplication: remove consecutive duplicates ──
     seen: list = []
@@ -307,7 +331,7 @@ def plan_tools_node(state: AgentState) -> AgentState:
     _event(
         state, "cost",
         tokens=estimated_input_tokens + estimated_output_tokens,
-        estimate=f"Free tier ({settings.groq_model})",
+        estimate=f"Free tier ({settings.active_model})",
     )
     return state
 
@@ -404,10 +428,14 @@ def synthesize_node(state: AgentState) -> AgentState:
 
     # ── Build synthesis prompt ────────────────────────────────────────────────
     if has_audio and audio_meta:
+        first_meta = next(iter(audio_meta.values()), {})
+        vad = first_meta.get("vad", "unknown")
         any_real = any(
             m.get("vad") == "speech" and m.get("word_count", 0) > 0
             for m in audio_meta.values()
         )
+        has_error = any("error" in m.get("vad", "") for m in audio_meta.values())
+
         if any_real:
             task_instruction = (
                 "The user uploaded an audio file that has been transcribed. "
@@ -417,6 +445,16 @@ def synthesize_node(state: AgentState) -> AgentState:
                 "3. A **5-sentence detailed summary** paragraph\n"
                 "4. A **Transcript Details** section showing: language, duration, confidence, word count\n"
                 "Use markdown. Be specific about the audio content."
+            )
+        elif has_error:
+            err_msg = first_meta.get("error", "Unknown error")
+            task_instruction = (
+                f"The audio file could not be decoded. Error: {err_msg}\n"
+                "Tell the user their audio file could not be processed. "
+                "Explain that the system uses Whisper (ffmpeg-based) for audio transcription. "
+                "Suggest they check: (1) the file is a valid audio format (MP3, WAV, M4A, OGG), "
+                "(2) the file is not corrupted, (3) the file has audible content. "
+                "Show any available audio metadata. Do NOT mention internal error details verbatim."
             )
         else:
             task_instruction = (

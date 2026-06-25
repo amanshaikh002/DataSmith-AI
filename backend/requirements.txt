@@ -9,6 +9,7 @@ pydantic-settings==2.6.1
 langchain==0.3.11
 langchain-core==0.3.24
 langchain-groq==0.2.3
+langchain-google-genai==4.2.5
 langchain-community==0.3.11
 langchain-huggingface==0.1.2
 langchain-text-splitters==0.3.3
@@ -32,6 +33,8 @@ numpy==1.26.4
 openai-whisper==20240930
 torch==2.5.1+cpu
 torchaudio==2.5.1+cpu
+# Pure-Python MP3/OGG/FLAC decoder — works without ffmpeg on all platforms
+miniaudio==1.61
 
 # YouTube
 youtube-transcript-api==0.6.3

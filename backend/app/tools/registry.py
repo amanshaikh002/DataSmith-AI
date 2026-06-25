@@ -45,7 +45,17 @@ def run_tool(tool_name: str, state: dict) -> Any:
 
     elif tool_name == "summarize":
         text = combined_text or rag_context
-        if not text or len(text.strip()) < 20:
+
+        # Detect error/failure strings — do not summarize them
+        _error_prefixes = (
+            "[Extraction failed:",
+            "[Audio extraction error:",
+            "[Audio contains silence",
+            "[Audio transcription produced",
+        )
+        text_is_error = not text or any(text.strip().startswith(p) for p in _error_prefixes)
+
+        if text_is_error:
             # Check if this was a failed/silent audio transcription
             audio_meta = state.get("_audio_metadata", {})
             if audio_meta:

@@ -27,6 +27,10 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     --extra-index-url https://download.pytorch.org/whl/cpu
 
+# Pre-download Whisper "base" model so first audio request doesn't cold-start.
+# Model is cached to /root/.cache/whisper/ inside the image (~150MB).
+RUN python -c "import whisper; whisper.load_model('base'); print('Whisper model cached')"
+
 # Copy application code
 COPY backend/app/ ./app/
 

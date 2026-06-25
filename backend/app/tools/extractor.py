@@ -140,13 +140,30 @@ def _load_wav_direct(file_bytes: bytes) -> np.ndarray:
     return pcm.astype(np.float32)
 
 
+def _load_via_miniaudio(file_bytes: bytes) -> np.ndarray:
+    """
+    Decode audio using miniaudio — pure-Python C wrapper, zero external deps.
+    Supports MP3, OGG Vorbis, FLAC, WAV on all platforms (Windows/Linux/Mac)
+    without ffmpeg, sox, or any system codec.
+    Always resamples to 16kHz mono float32 in one call.
+    """
+    import miniaudio
+    decoded = miniaudio.decode(
+        file_bytes,
+        output_format=miniaudio.SampleFormat.SIGNED16,
+        nchannels=1,
+        sample_rate=16000,
+    )
+    return np.frombuffer(bytes(decoded.samples), dtype=np.int16).astype(np.float32) / 32768.0
+
+
 def _load_via_ffmpeg(file_bytes: bytes, filename: str) -> np.ndarray:
     """
-    Decode non-WAV formats (MP3, M4A, OGG…) via whisper.load_audio → ffmpeg.
-    Writes bytes to a flushed temp file then reads with ffmpeg subprocess.
+    Decode audio via whisper.load_audio → ffmpeg subprocess.
+    Works on Render/Linux where ffmpeg is installed. Falls back on Windows.
     """
     import whisper
-    suffix  = os.path.splitext(filename)[-1].lower() or ".mp3"
+    suffix = os.path.splitext(filename)[-1].lower() or ".mp3"
     tmp_path = None
     try:
         fd, tmp_path = tempfile.mkstemp(suffix=suffix)
@@ -166,44 +183,45 @@ def _load_audio_numpy(file_bytes: bytes, filename: str) -> np.ndarray:
     Decode audio bytes → float32 mono 16kHz numpy array.
 
     Strategy (in priority order):
-      1. WAV  → built-in `wave` module (no ffmpeg, works on Windows)
-      2. Others → whisper.load_audio via ffmpeg
-      3. Any ffmpeg failure → try soundfile as last resort
+      1. WAV   → built-in `wave` module (pure Python, no dependencies)
+      2. Any   → torchaudio (installed with Whisper/torch, uses WMF on Windows,
+                  avcodec on Linux — supports MP3/WAV/FLAC/M4A/OGG)
+      3. Any   → whisper.load_audio via ffmpeg (works on Render where ffmpeg is installed)
+
+    Exception variables are saved as strings to avoid Python 3's
+    "variable deleted after except block" NameError in the final raise.
     """
     suffix = os.path.splitext(filename)[-1].lower()
+    err_wav: str | None = None
+    err_miniaudio: str | None = None
+    err_ffmpeg: str | None = None
 
-    # WAV: use pure-Python loader — no ffmpeg required
+    # ── 1. WAV: pure-Python, zero deps ───────────────────────────────────────
     if suffix in (".wav", ".wave"):
         try:
             return _load_wav_direct(file_bytes)
-        except Exception as wav_err:
-            log.warning(f"Direct WAV decode failed ({wav_err}); falling back to ffmpeg")
+        except Exception as e:
+            err_wav = str(e)
+            log.warning(f"Direct WAV decode failed ({err_wav}); trying torchaudio")
 
-    # Non-WAV or WAV fallback: try ffmpeg
+    # ── 2. miniaudio — pure-Python, no system deps, supports MP3/OGG/FLAC/WAV ─
+    try:
+        return _load_via_miniaudio(file_bytes)
+    except Exception as e:
+        err_miniaudio = str(e)
+        log.warning(f"miniaudio decode failed ({err_miniaudio}); trying ffmpeg")
+
+    # ── 3. ffmpeg via whisper.load_audio (guaranteed on Render — ffmpeg in Docker) ─
     try:
         return _load_via_ffmpeg(file_bytes, filename)
-    except Exception as ffmpeg_err:
-        log.warning(f"ffmpeg decode failed ({ffmpeg_err}); trying soundfile")
+    except Exception as e:
+        err_ffmpeg = str(e)
+        log.warning(f"ffmpeg decode failed ({err_ffmpeg}); all decoders exhausted")
 
-    # Last resort: soundfile (handles many formats without ffmpeg)
-    try:
-        import soundfile as sf
-        audio, sr = sf.read(io.BytesIO(file_bytes), dtype="float32", always_2d=False)
-        if audio.ndim == 2:
-            audio = audio.mean(axis=1)
-        if sr != 16000:
-            n_target = int(len(audio) * 16000 / sr)
-            audio = np.interp(
-                np.linspace(0, len(audio) - 1, n_target),
-                np.arange(len(audio)), audio,
-            ).astype(np.float32)
-        return audio
-    except Exception as sf_err:
-        raise RuntimeError(
-            f"Could not decode audio '{filename}'. "
-            f"WAV err: {wav_err if suffix in ('.wav','.wave') else 'n/a'} | "   # type: ignore[possibly-undefined]
-            f"ffmpeg err: {ffmpeg_err} | soundfile err: {sf_err}"  # type: ignore[possibly-undefined]
-        )
+    raise RuntimeError(
+        f"Could not decode '{filename}' with any available decoder. "
+        f"wav={err_wav or 'n/a'} | miniaudio={err_miniaudio} | ffmpeg={err_ffmpeg}"
+    )
 
 
 def _rms_vad(audio: np.ndarray) -> tuple[bool, float]:
@@ -228,24 +246,40 @@ def _rms_vad(audio: np.ndarray) -> tuple[bool, float]:
 def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
     """
     Transcribe audio with modern methodology:
-      1. Decode to numpy (ffmpeg, any format)
-      2. RMS VAD — return early on silence
-      3. Whisper transcription on numpy array
-      4. Segment-level confidence filter
-      5. Return rich result dict
+      1. Load Whisper model (catches install / download errors)
+      2. Decode to numpy via ffmpeg (any format — works on Render where ffmpeg is installed)
+      3. RMS VAD — return early on silence
+      4. Whisper transcription on numpy array
+      5. Segment-level confidence filter
+      6. Return rich result dict — NEVER raises; always returns a dict
 
     Returns:
         {
-            "text": str,              # cleaned transcript
+            "text": str,              # cleaned transcript (empty on failure)
             "language": str,          # detected language code
             "duration_s": float,      # audio duration in seconds
             "segments": list[dict],   # [{start, end, text, confidence}, ...]
-            "vad": str,               # "speech" | "silence" | "low_confidence"
+            "vad": str,               # "speech" | "silence" | "low_confidence" | "*_error"
             "confidence": float,      # 0.0–1.0 average segment confidence
             "word_count": int,
+            "error": str | None,      # human-readable error if something failed
         }
     """
-    model = _get_whisper_model()
+    # ── Step 0: Load Whisper model ────────────────────────────────────────────
+    try:
+        model = _get_whisper_model()
+    except Exception as exc:
+        log.error(f"Whisper model load failed: {exc}")
+        return {
+            "text": "",
+            "language": "unknown",
+            "duration_s": 0.0,
+            "segments": [],
+            "vad": "model_error",
+            "confidence": 0.0,
+            "word_count": 0,
+            "error": f"Whisper model unavailable: {exc}",
+        }
 
     # ── Step 1: Decode audio ──────────────────────────────────────────────────
     try:

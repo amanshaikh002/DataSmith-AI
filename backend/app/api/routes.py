@@ -31,7 +31,7 @@ def _classify_file(content_type: str, filename: str) -> str:
 @router.get("/health")
 async def health():
     from ..config import settings
-    return {"status": "ok", "model": settings.groq_model, "provider": "groq"}
+    return {"status": "ok", "model": settings.active_model, "provider": settings.active_provider}
 
 
 @router.post("/chat")
@@ -80,11 +80,19 @@ async def chat(
     }
 
     async def event_stream():
-        t0 = time.time()
+        """
+        Stream SSE events progressively as each LangGraph node completes.
+        Using graph.stream(stream_mode='values') yields the full accumulated state
+        after each node, so even if a later node crashes, earlier events (like
+        'extracted') are still sent to the client.
+        """
+        emitted_count = 0
         try:
-            final_state = agent_graph.invoke(initial_state)
-            for event in final_state.get("events", []):
-                yield f"data: {json.dumps(event)}\n\n"
+            for step in agent_graph.stream(initial_state, stream_mode="values"):
+                all_events = step.get("events", [])
+                for event in all_events[emitted_count:]:
+                    yield f"data: {json.dumps(event)}\n\n"
+                emitted_count = len(all_events)
         except Exception as exc:
             error_event = {"type": "error", "message": str(exc), "recoverable": False}
             yield f"data: {json.dumps(error_event)}\n\n"
