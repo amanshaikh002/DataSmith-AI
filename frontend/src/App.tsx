@@ -5,22 +5,17 @@ import { useSSEChat } from "./hooks/useSSEChat";
 
 export default function App() {
   const { messages, isLoading, submit } = useSSEChat();
+  const isEmpty = messages.length === 0;
 
   return (
-    <div className="flex h-screen bg-base overflow-hidden">
-      {/* Left sidebar */}
+    <div style={{ display: "flex", height: "100dvh", background: "#0d0d0d", overflow: "hidden" }}>
       <Sidebar />
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, position: "relative" }}>
+        {/* Ambient glow on empty state */}
+        {isEmpty && <div className="input-glow" />}
 
-      {/* Main area */}
-      <div className="flex flex-col flex-1 relative overflow-hidden">
-        {/* Purple ambient glow — only visible on empty state */}
-        {!messages.length && <div className="glow-orb" />}
-
-        {/* Chat messages */}
-        <ChatWindow messages={messages} />
-
-        {/* Input */}
-        <InputArea onSubmit={submit} disabled={isLoading} />
+        <ChatWindow messages={messages} isLoading={isLoading} />
+        <InputArea onSubmit={submit} disabled={isLoading} isEmpty={isEmpty} />
       </div>
     </div>
   );

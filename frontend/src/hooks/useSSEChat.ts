@@ -13,6 +13,7 @@ export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  chunks?: string[];          // raw SSE chunks for stream animation
   files?: string[];
   extractedTexts?: { file: string; text: string }[];
   planSteps?: string[];
@@ -91,9 +92,13 @@ export function useSSEChat() {
               ),
             }));
           } else if (event.type === "stream_chunk") {
-            updateLastAssistant((m) => ({ ...m, content: m.content + event.content }));
+            updateLastAssistant((m) => ({
+              ...m,
+              content: m.content + event.content,
+              chunks: [...(m.chunks ?? []), event.content],
+            }));
           } else if (event.type === "final") {
-            updateLastAssistant((m) => ({ ...m, content: event.content }));
+            updateLastAssistant((m) => ({ ...m, content: event.content, chunks: undefined }));
           } else if (event.type === "followup") {
             updateLastAssistant((m) => ({ ...m, content: event.question, isFollowup: true, isStreaming: false }));
           } else if (event.type === "error") {
