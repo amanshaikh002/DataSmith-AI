@@ -65,8 +65,9 @@ def ocr_image(file_bytes: bytes) -> str:
 
 def extract_pdf(file_bytes: bytes) -> str:
     """
-    Extract text from PDF using PyMuPDF.
-    Falls back to EasyOCR per-page for scanned (image-only) PDFs.
+    Extract text from PDF using PyMuPDF (text-layer only).
+    Scanned/image-only pages are skipped to avoid loading EasyOCR in memory.
+    Upload the page as an image file directly for OCR on scanned pages.
     """
     doc = fitz.open(stream=file_bytes, filetype="pdf")
     log.info(f"PDF: {doc.page_count} pages, {len(file_bytes)} bytes")
@@ -78,13 +79,7 @@ def extract_pdf(file_bytes: bytes) -> str:
         if text:
             pages_text.append(text)
         else:
-            log.info(f"  Page {i+1}: running EasyOCR fallback")
-            mat = fitz.Matrix(2, 2)
-            pix = page.get_pixmap(matrix=mat)
-            ocr_result = ocr_image(pix.tobytes("png"))
-            log.info(f"  Page {i+1}: OCR → {len(ocr_result)} chars")
-            if ocr_result:
-                pages_text.append(ocr_result)
+            log.info(f"  Page {i+1}: no text layer, skipping (scanned page)")
 
     doc.close()
     result = "\n\n".join(pages_text).strip()

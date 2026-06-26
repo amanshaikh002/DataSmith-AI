@@ -10,12 +10,17 @@ from langchain_core.documents import Document
 
 from .chunker import chunk_text
 
-# Loaded once on first use (~22MB model, CPU-friendly)
-_embeddings = HuggingFaceEmbeddings(
-    model_name="all-MiniLM-L6-v2",
-    model_kwargs={"device": "cpu"},
-    encode_kwargs={"normalize_embeddings": True},
-)
+_embeddings = None
+
+def _get_embeddings():
+    global _embeddings
+    if _embeddings is None:
+        _embeddings = HuggingFaceEmbeddings(
+            model_name="all-MiniLM-L6-v2",
+            model_kwargs={"device": "cpu"},
+            encode_kwargs={"normalize_embeddings": True},
+        )
+    return _embeddings
 
 
 def build_index(text: str) -> Any:
@@ -24,7 +29,7 @@ def build_index(text: str) -> Any:
     if not chunks:
         return None
     docs = [Document(page_content=chunk) for chunk in chunks]
-    return FAISS.from_documents(docs, _embeddings)
+    return FAISS.from_documents(docs, _get_embeddings())
 
 
 def retrieve(index: Any, query: str, k: int = 5) -> list[str]:
