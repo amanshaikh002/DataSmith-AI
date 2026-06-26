@@ -16,7 +16,7 @@ export function ChatWindow({ messages, isLoading }: { messages: MsgType[]; isLoa
       <div className="hero-section">
         <div className="hero-content">
           <h1 className="hero-heading">AgentSmith AI</h1>
-          <p className="hero-subtitle">Analyze Text, Images, PDFs & Audio. Deliver Intelligent Answers.</p>
+          <p className="hero-subtitle">One AI. Every Input. Smarter Results.</p>
         </div>
       </div>
     );

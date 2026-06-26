@@ -3,15 +3,17 @@ import { ChatWindow } from "./components/ChatWindow";
 import { InputArea } from "./components/InputArea";
 import { useSSEChat } from "./hooks/useSSEChat";
 
-// Very sparse, faint particles for depth — stable across re-renders
-const PARTICLES = Array.from({ length: 22 }, (_, i) => ({
+// Particles generated once — each has independent float + twinkle timing
+const PARTICLES = Array.from({ length: 26 }, (_, i) => ({
   id: i,
-  left: `${Math.random() * 100}%`,
-  top:  `${Math.random() * 100}%`,
-  size: Math.random() * 1.8 + 0.6,
-  opacity: Math.random() * 0.18 + 0.04,
-  duration: `${Math.random() * 28 + 18}s`,
-  delay:    `${-(Math.random() * 30)}s`,
+  left:            `${Math.random() * 100}%`,
+  top:             `${Math.random() * 100}%`,
+  size:            Math.random() * 1.8 + 0.6,
+  op:              Math.random() * 0.2 + 0.04,
+  floatDuration:   `${Math.random() * 28 + 18}s`,
+  floatDelay:      `${-(Math.random() * 30)}s`,
+  twinkleDuration: `${Math.random() * 3.5 + 2}s`,
+  twinkleDelay:    `${-(Math.random() * 4)}s`,
 }));
 
 export default function App() {
@@ -19,6 +21,7 @@ export default function App() {
   const isEmpty = messages.length === 0;
   const mouseGlowRef = useRef<HTMLDivElement>(null);
 
+  // Cursor-following ambient light — slight delay for a natural feel
   useEffect(() => {
     let rafId: number;
     const el = mouseGlowRef.current;
@@ -26,7 +29,7 @@ export default function App() {
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         if (el) {
-          el.style.background = `radial-gradient(500px circle at ${e.clientX}px ${e.clientY}px, rgba(60,100,220,0.04) 0%, transparent 70%)`;
+          el.style.background = `radial-gradient(480px circle at ${e.clientX}px ${e.clientY}px, rgba(110,80,200,0.05) 0%, transparent 70%)`;
         }
       });
     };
@@ -36,28 +39,29 @@ export default function App() {
 
   return (
     <div className="app-root">
-      {/* Central Gemini-style blue radial glow */}
+      {/* Layered central glow — blue / indigo / purple blend */}
       <div className="center-glow" />
 
-      {/* Subtle deep-space particles */}
+      {/* Twinkling deep-space particles */}
       {PARTICLES.map(p => (
         <div
           key={p.id}
           className="particle"
           style={{
-            left: p.left, top: p.top,
-            width: p.size, height: p.size,
-            opacity: p.opacity,
-            animationDuration: p.duration,
-            animationDelay:    p.delay,
-          }}
+            "--op": p.op,
+            left: p.left,
+            top:  p.top,
+            width:  p.size,
+            height: p.size,
+            animationDuration: `${p.floatDuration}, ${p.twinkleDuration}`,
+            animationDelay:    `${p.floatDelay}, ${p.twinkleDelay}`,
+          } as React.CSSProperties}
         />
       ))}
 
-      {/* Mouse-following glow */}
+      {/* Cursor ambient light */}
       <div ref={mouseGlowRef} className="mouse-glow" />
 
-      {/* Main app layout */}
       <div className="app-layout">
         <ChatWindow messages={messages} isLoading={isLoading} />
         <InputArea onSubmit={submit} disabled={isLoading} isEmpty={isEmpty} />

@@ -157,7 +157,8 @@ export function InputArea({ onSubmit, disabled, isEmpty }: Props) {
           </div>
         </div>
 
-        <p className="footer-hint">Data-Smith AI · Image · PDF · Audio</p>
+        <p className="footer-hint">Powered by AgentSmith AI</p>
+        <p className="footer-hint-sub">Text • Images • PDFs • Audio</p>
       </div>
     </div>
   );
