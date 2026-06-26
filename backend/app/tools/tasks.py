@@ -22,11 +22,16 @@ def _build_llm():
         temperature=0.2,
     )
 
-_llm = _build_llm()
+_llm = None
 
+def _get_llm():
+    global _llm
+    if _llm is None:
+        _llm = _build_llm()
+    return _llm
 
 def _call(system: str, user: str) -> str:
-    response = _llm.invoke([SystemMessage(content=system), HumanMessage(content=user)])
+    response = _get_llm().invoke([SystemMessage(content=system), HumanMessage(content=user)])
     return response.content.strip()
 
 

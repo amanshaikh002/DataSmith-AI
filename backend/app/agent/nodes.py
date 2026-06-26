@@ -25,7 +25,13 @@ def _build_llm():
         temperature=0.2,
     )
 
-_llm = _build_llm()
+_llm = None
+
+def _get_llm():
+    global _llm
+    if _llm is None:
+        _llm = _build_llm()
+    return _llm
 
 YOUTUBE_RE = re.compile(
     r"(https?://)?(www\.)?(youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_\-]{11})"
@@ -231,7 +237,7 @@ def detect_intent_node(state: AgentState) -> AgentState:
     if state.get("detected_urls"):
         user_msg += f"\n\nDetected YouTube/URLs: {', '.join(state['detected_urls'])}"
 
-    response = _llm.invoke([SystemMessage(content=INTENT_SYSTEM), HumanMessage(content=user_msg)])
+    response = _get_llm().invoke([SystemMessage(content=INTENT_SYSTEM), HumanMessage(content=user_msg)])
     try:
         parsed = json.loads(response.content)
     except json.JSONDecodeError:
@@ -476,7 +482,7 @@ def synthesize_node(state: AgentState) -> AgentState:
 
 TASK: {task_instruction}
 """
-    response = _llm.invoke([HumanMessage(content=synthesis_prompt)])
+    response = _get_llm().invoke([HumanMessage(content=synthesis_prompt)])
     state["final_response"] = response.content
     _event(state, "final", content=response.content)
     _event(state, "done")
