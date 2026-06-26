@@ -471,11 +471,13 @@ def synthesize_node(state: AgentState) -> AgentState:
             )
     else:
         # Check if YouTube transcript result used metadata fallback
-        yt_result = tool_results.get("fetch_youtube_transcript", {})
-        yt_source = yt_result.get("source", "")
-        yt_error  = yt_result.get("error", "")
+        # run_tool returns {url: result_dict}; unwrap the first entry
+        yt_results = tool_results.get("fetch_youtube_transcript", {})
+        first_yt  = next(iter(yt_results.values()), {}) if yt_results else {}
+        yt_source = first_yt.get("source", "")
+        yt_error  = first_yt.get("error", "")
 
-        if yt_error and not yt_result.get("transcript"):
+        if yt_error and not first_yt.get("transcript"):
             task_instruction = (
                 "The YouTube transcript could not be fetched (server IP is likely blocked by YouTube). "
                 "Tell the user the transcript is unavailable from this server, and summarize any other "
