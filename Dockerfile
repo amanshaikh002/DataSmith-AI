@@ -18,12 +18,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libsm6 \
     libxext6 \
-    libgl1-mesa-glx \
+    libgl1 \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python deps (CPU-only torch to keep image small)
 COPY backend/requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel
 RUN pip install --no-cache-dir -r requirements.txt \
     --extra-index-url https://download.pytorch.org/whl/cpu
 
@@ -39,6 +40,6 @@ COPY --from=frontend-build /app/frontend/dist ./static/
 
 ENV PORT=8000
 
-EXPOSE 8000
+EXPOSE $PORT
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

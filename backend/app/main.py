@@ -20,6 +20,8 @@ app.add_middleware(
 app.include_router(router, prefix="/api")
 
 # Serve React build in production
-static_dir = Path(__file__).parent.parent.parent / "static"
+# Docker layout: WORKDIR=/app, app code at /app/app/, static at /app/static/
+# __file__ = /app/app/main.py → .parent.parent = /app → /app/static
+static_dir = Path(__file__).parent.parent / "static"
 if static_dir.exists():
     app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
