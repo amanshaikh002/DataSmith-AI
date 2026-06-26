@@ -11,11 +11,12 @@ pydantic-settings==2.6.1
 langchain>=0.3.11,<0.4.0
 langchain-core>=0.3.29,<0.4.0
 langchain-groq>=0.2.3
-langchain-google-genai>=4.2.5
 langchain-community>=0.3.11,<0.4.0
 langchain-huggingface>=0.1.2
 langchain-text-splitters>=0.3.3,<0.4.0
 langgraph>=0.2.59,<0.3.0
+# langchain-google-genai requires langchain-core>=1.x which conflicts with 0.3.x stack.
+# Import is lazy in _build_llm() — install separately if GEMINI_API_KEY is ever set.
 
 # Vector store
 faiss-cpu==1.9.0
