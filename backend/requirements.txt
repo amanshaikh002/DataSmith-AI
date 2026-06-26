@@ -29,10 +29,9 @@ easyocr==1.7.2
 pillow==11.0.0
 numpy==1.26.4
 
-# Audio transcription (local Whisper)
-openai-whisper==20240930
+# Audio transcription — faster-whisper uses CTranslate2 (no build step, prebuilt wheels)
+faster-whisper==1.1.0
 torch==2.5.1+cpu
-torchaudio==2.5.1+cpu
 # Pure-Python MP3/OGG/FLAC decoder — works without ffmpeg on all platforms
 miniaudio==1.61
 

@@ -41,12 +41,12 @@ def _get_whisper_model():
     global _whisper_model
     if _whisper_model is None:
         try:
-            import whisper
-            log.info(f"Loading Whisper model: {settings.whisper_model}")
-            _whisper_model = whisper.load_model(settings.whisper_model)
-            log.info("Whisper model loaded")
+            from faster_whisper import WhisperModel
+            log.info(f"Loading faster-whisper model: {settings.whisper_model}")
+            _whisper_model = WhisperModel(settings.whisper_model, device="cpu", compute_type="int8")
+            log.info("faster-whisper model loaded")
         except ImportError:
-            raise RuntimeError("openai-whisper not installed. Run: pip install openai-whisper")
+            raise RuntimeError("faster-whisper not installed. Run: pip install faster-whisper")
     return _whisper_model
 
 
@@ -316,16 +316,17 @@ def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
             "word_count": 0,
         }
 
-    # ── Step 3: Whisper transcription on numpy array ──────────────────────────
+    # ── Step 3: faster-whisper transcription on numpy array ──────────────────
     try:
-        result = model.transcribe(
-            audio,           # pass numpy array — no temp file needed at this stage
-            fp16=False,
-            language=None,   # auto-detect
+        segments_gen, info = model.transcribe(
+            audio,
+            beam_size=5,
+            language=None,
             task="transcribe",
-            verbose=False,
             condition_on_previous_text=True,
+            vad_filter=False,  # we do our own VAD above
         )
+        raw_segments = list(segments_gen)  # consume generator before leaving try block
     except Exception as exc:
         log.error(f"Whisper transcription failed: {exc}")
         return {
@@ -339,19 +340,18 @@ def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
             "error": str(exc),
         }
 
-    detected_lang = result.get("language", "unknown")
-    log.info(f"Whisper: language={detected_lang}, {len(result.get('segments', []))} segments")
+    detected_lang = info.language or "unknown"
+    log.info(f"faster-whisper: language={detected_lang}, {len(raw_segments)} segments")
 
     # ── Step 4: Segment confidence filter ────────────────────────────────────
-    raw_segments = result.get("segments", [])
     good_segments = []
     for seg in raw_segments:
-        no_speech_prob = seg.get("no_speech_prob", 0.0)
+        no_speech_prob = getattr(seg, "no_speech_prob", 0.0) or 0.0
         if no_speech_prob < _SEGMENT_NOISE_THRESHOLD:
             good_segments.append({
-                "start":      round(seg["start"], 2),
-                "end":        round(seg["end"], 2),
-                "text":       seg["text"].strip(),
+                "start":      round(seg.start, 2),
+                "end":        round(seg.end, 2),
+                "text":       seg.text.strip(),
                 "confidence": round(1.0 - no_speech_prob, 2),
             })
 
@@ -363,8 +363,7 @@ def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
         avg_conf = round(sum(s["confidence"] for s in good_segments) / len(good_segments), 2)
         vad_label = "speech"
     else:
-        # All segments filtered — use raw text but mark as low_confidence
-        clean_text = result.get("text", "").strip()
+        clean_text = " ".join(seg.text.strip() for seg in raw_segments).strip()
         avg_conf = 0.1
         vad_label = "low_confidence"
 

@@ -25,12 +25,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install Python deps (CPU-only torch to keep image small)
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel
-RUN pip install --no-cache-dir --no-build-isolation -r requirements.txt \
+RUN pip install --no-cache-dir -r requirements.txt \
     --extra-index-url https://download.pytorch.org/whl/cpu
 
-# Pre-download Whisper "base" model so first audio request doesn't cold-start.
-# Model is cached to /root/.cache/whisper/ inside the image (~150MB).
-RUN python -c "import whisper; whisper.load_model('base'); print('Whisper model cached')"
+# Pre-download faster-whisper "base" model into the image (~150MB from HuggingFace).
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8'); print('faster-whisper model cached')"
 
 # Copy application code
 COPY backend/app/ ./app/
