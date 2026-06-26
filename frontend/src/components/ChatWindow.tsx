@@ -21,7 +21,7 @@ export function ChatWindow({ messages, isLoading }: { messages: MsgType[]; isLoa
           fontSize: 34, fontWeight: 400, color: "#e3e3e3",
           letterSpacing: "-0.01em",
         }}>
-          Your move, Omkar!
+          Your move!
         </h1>
         <p style={{ color: "#444", fontSize: 14, marginTop: 10 }}>
           Drop a file or type a question to get started
