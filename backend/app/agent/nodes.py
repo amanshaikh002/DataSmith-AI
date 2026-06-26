@@ -470,11 +470,33 @@ def synthesize_node(state: AgentState) -> AgentState:
                 "Suggest the user verify the audio file has audible speech."
             )
     else:
-        task_instruction = (
-            "Based on all the above, provide a clear, well-formatted text response to the user's query. "
-            "Use markdown formatting where helpful (bullets, bold, headers). "
-            "If summarizing: include 1-line summary, 3 bullet points, 5-sentence paragraph."
-        )
+        # Check if YouTube transcript result used metadata fallback
+        yt_result = tool_results.get("fetch_youtube_transcript", {})
+        yt_source = yt_result.get("source", "")
+        yt_error  = yt_result.get("error", "")
+
+        if yt_error and not yt_result.get("transcript"):
+            task_instruction = (
+                "The YouTube transcript could not be fetched (server IP is likely blocked by YouTube). "
+                "Tell the user the transcript is unavailable from this server, and summarize any other "
+                "content that was extracted (e.g. the PDF text). Do NOT ask the user to paste content manually."
+            )
+        elif yt_source == "page_metadata":
+            task_instruction = (
+                "The full YouTube transcript was unavailable, but video metadata (title, creator, description) "
+                "was retrieved and is in the Tool Results above. "
+                "Summarize that metadata clearly:\n"
+                "1. A **1-sentence summary** based on the title and description\n"
+                "2. **3 key points** inferred from the description\n"
+                "3. A **5-sentence paragraph** expanding on what the video appears to cover\n"
+                "Note at the end: '*(Summary based on video metadata — full transcript unavailable from this server)*'"
+            )
+        else:
+            task_instruction = (
+                "Based on all the above, provide a clear, well-formatted text response to the user's query. "
+                "Use markdown formatting where helpful (bullets, bold, headers). "
+                "If summarizing: include 1-line summary, 3 bullet points, 5-sentence paragraph."
+            )
 
     synthesis_prompt = f"""User query: {state.get('user_query', '')}
 
