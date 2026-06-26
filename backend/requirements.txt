@@ -27,8 +27,8 @@ sentence-transformers==3.3.1
 # PDF
 pymupdf==1.24.14
 
-# OCR
-easyocr==1.7.2
+# OCR — pytesseract wraps system Tesseract binary (~50MB vs EasyOCR's 500MB)
+pytesseract==0.3.13
 pillow==11.0.0
 numpy==1.26.4
 

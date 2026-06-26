@@ -1,5 +1,5 @@
 """
-Local extraction: EasyOCR for images, PyMuPDF for PDFs, Whisper for audio.
+Local extraction: Tesseract OCR for images, PyMuPDF for PDFs, faster-whisper for audio.
 No external API calls — fully free and offline.
 
 Audio pipeline (modern methodology):
@@ -15,7 +15,6 @@ import os
 import tempfile
 from typing import Optional
 
-import easyocr
 import fitz  # PyMuPDF
 import numpy as np
 from PIL import Image
@@ -26,15 +25,7 @@ log = logging.getLogger(__name__)
 
 # ── Lazy singletons ───────────────────────────────────────────────────────────
 
-_ocr_reader: Optional[easyocr.Reader] = None
 _whisper_model = None
-
-
-def _get_ocr_reader() -> easyocr.Reader:
-    global _ocr_reader
-    if _ocr_reader is None:
-        _ocr_reader = easyocr.Reader(["en"], gpu=False)
-    return _ocr_reader
 
 
 def _get_whisper_model():
@@ -53,12 +44,10 @@ def _get_whisper_model():
 # ── Image OCR ─────────────────────────────────────────────────────────────────
 
 def ocr_image(file_bytes: bytes) -> str:
-    """Extract text from an image using EasyOCR."""
-    reader = _get_ocr_reader()
+    """Extract text from an image using Tesseract OCR (lightweight, ~50MB)."""
+    import pytesseract
     img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
-    img_array = np.array(img)
-    results = reader.readtext(img_array, detail=0, paragraph=True)
-    return "\n".join(results).strip()
+    return pytesseract.image_to_string(img).strip()
 
 
 # ── PDF extraction ────────────────────────────────────────────────────────────
