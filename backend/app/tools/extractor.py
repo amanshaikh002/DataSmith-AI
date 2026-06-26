@@ -227,27 +227,87 @@ def _rms_vad(audio: np.ndarray) -> tuple[bool, float]:
     return top_rms >= _VAD_RMS_THRESHOLD, top_rms
 
 
-def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
-    """
-    Transcribe audio with modern methodology:
-      1. Load Whisper model (catches install / download errors)
-      2. Decode to numpy via ffmpeg (any format — works on Render where ffmpeg is installed)
-      3. RMS VAD — return early on silence
-      4. Whisper transcription on numpy array
-      5. Segment-level confidence filter
-      6. Return rich result dict — NEVER raises; always returns a dict
+_GROQ_AUDIO_MAX_BYTES = 25 * 1024 * 1024   # 25 MB — Groq Whisper API hard limit
 
-    Returns:
-        {
-            "text": str,              # cleaned transcript (empty on failure)
-            "language": str,          # detected language code
-            "duration_s": float,      # audio duration in seconds
-            "segments": list[dict],   # [{start, end, text, confidence}, ...]
-            "vad": str,               # "speech" | "silence" | "low_confidence" | "*_error"
-            "confidence": float,      # 0.0–1.0 average segment confidence
-            "word_count": int,
-            "error": str | None,      # human-readable error if something failed
-        }
+_GROQ_MIME: dict[str, str] = {
+    ".mp3": "audio/mpeg", ".mp4": "audio/mp4",
+    ".m4a": "audio/mp4",  ".wav": "audio/wav",
+    ".webm": "audio/webm", ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+}
+
+
+def _transcribe_via_groq(file_bytes: bytes, filename: str) -> dict:
+    """
+    Transcribe using Groq's Whisper-large-v3-turbo API.
+    Zero local memory — no model weights loaded, no torch, no CTranslate2.
+    Raises on any failure so the caller can fall back to the local model.
+    """
+    import httpx
+    from ..config import settings
+
+    if len(file_bytes) > _GROQ_AUDIO_MAX_BYTES:
+        mb = len(file_bytes) // (1024 * 1024)
+        raise ValueError(
+            f"Audio file is {mb} MB; Groq Whisper API limit is 25 MB. "
+            "Please compress or trim the audio before uploading."
+        )
+
+    suffix = os.path.splitext(filename)[-1].lower() or ".mp3"
+    mime = _GROQ_MIME.get(suffix, "audio/mpeg")
+
+    resp = httpx.post(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+        files={"file": (filename, file_bytes, mime)},
+        data={"model": "whisper-large-v3-turbo", "response_format": "verbose_json"},
+        timeout=120,
+    )
+    if resp.status_code == 413:
+        raise ValueError("Audio file rejected by Groq API (exceeds 25 MB limit).")
+    resp.raise_for_status()
+
+    data     = resp.json()
+    text     = data.get("text", "").strip()
+    duration = float(data.get("duration", 0.0))
+    language = data.get("language", "unknown")
+    # Groq returns full names like "english" — keep as-is for display
+    segments_raw = data.get("segments", [])
+
+    good_segs: list[dict] = []
+    conf_sum = 0.0
+    for seg in segments_raw[:30]:
+        no_sp = float(seg.get("no_speech_prob", 0.0))
+        if no_sp < _SEGMENT_NOISE_THRESHOLD:
+            conf = round(1.0 - no_sp, 2)
+            good_segs.append({
+                "start":      round(float(seg.get("start", 0)), 2),
+                "end":        round(float(seg.get("end", 0)), 2),
+                "text":       seg.get("text", "").strip(),
+                "confidence": conf,
+            })
+            conf_sum += conf
+
+    avg_conf   = round(conf_sum / max(len(good_segs), 1), 2)
+    word_count = len(text.split()) if text else 0
+    log.info(f"Groq Whisper: {word_count} words, lang={language}, {len(good_segs)} segments")
+
+    return {
+        "text":       text,
+        "language":   language,
+        "duration_s": round(duration, 1),
+        "segments":   good_segs,
+        "vad":        "speech" if text else "silence",
+        "confidence": avg_conf,
+        "word_count": word_count,
+    }
+
+
+def _transcribe_local(file_bytes: bytes, filename: str) -> dict:
+    """
+    Local faster-whisper transcription.
+    WARNING: loads ~150 MB of model weights — will OOM on containers with ≤512 MB RAM.
+    Only used when Groq API is unavailable.
     """
     # ── Step 0: Load Whisper model ────────────────────────────────────────────
     try:
@@ -255,14 +315,9 @@ def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
     except Exception as exc:
         log.error(f"Whisper model load failed: {exc}")
         return {
-            "text": "",
-            "language": "unknown",
-            "duration_s": 0.0,
-            "segments": [],
-            "vad": "model_error",
-            "confidence": 0.0,
-            "word_count": 0,
-            "error": f"Whisper model unavailable: {exc}",
+            "text": "", "language": "unknown", "duration_s": 0.0,
+            "segments": [], "vad": "model_error", "confidence": 0.0,
+            "word_count": 0, "error": f"Whisper model unavailable: {exc}",
         }
 
     # ── Step 1: Decode audio ──────────────────────────────────────────────────
@@ -271,64 +326,43 @@ def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
     except Exception as exc:
         log.error(f"Audio decode failed for {filename}: {exc}")
         return {
-            "text": "",
-            "language": "unknown",
-            "duration_s": 0.0,
-            "segments": [],
-            "vad": "decode_error",
-            "confidence": 0.0,
-            "word_count": 0,
-            "error": str(exc),
+            "text": "", "language": "unknown", "duration_s": 0.0,
+            "segments": [], "vad": "decode_error", "confidence": 0.0,
+            "word_count": 0, "error": str(exc),
         }
 
     duration_s = len(audio) / 16000
     log.info(f"Audio loaded: {filename} → {duration_s:.1f}s at 16kHz")
 
-    # ── Step 2: VAD check ─────────────────────────────────────────────────────
+    # ── Step 2: VAD check ────────────────────────────────────────────────────
     has_speech, rms = _rms_vad(audio)
     log.info(f"VAD: rms={rms:.5f}, has_speech={has_speech}")
-
     if not has_speech:
-        log.info("VAD: silence detected — skipping Whisper")
         return {
-            "text": "",
-            "language": "unknown",
-            "duration_s": duration_s,
-            "segments": [],
-            "vad": "silence",
-            "confidence": 0.0,
-            "word_count": 0,
+            "text": "", "language": "unknown", "duration_s": duration_s,
+            "segments": [], "vad": "silence", "confidence": 0.0, "word_count": 0,
         }
 
-    # ── Step 3: faster-whisper transcription on numpy array ──────────────────
+    # ── Step 3: faster-whisper transcription ─────────────────────────────────
     try:
         segments_gen, info = model.transcribe(
-            audio,
-            beam_size=5,
-            language=None,
-            task="transcribe",
-            condition_on_previous_text=True,
-            vad_filter=False,  # we do our own VAD above
+            audio, beam_size=5, language=None, task="transcribe",
+            condition_on_previous_text=True, vad_filter=False,
         )
-        raw_segments = list(segments_gen)  # consume generator before leaving try block
+        raw_segments = list(segments_gen)
     except Exception as exc:
         log.error(f"Whisper transcription failed: {exc}")
         return {
-            "text": "",
-            "language": "unknown",
-            "duration_s": duration_s,
-            "segments": [],
-            "vad": "transcription_error",
-            "confidence": 0.0,
-            "word_count": 0,
-            "error": str(exc),
+            "text": "", "language": "unknown", "duration_s": duration_s,
+            "segments": [], "vad": "transcription_error", "confidence": 0.0,
+            "word_count": 0, "error": str(exc),
         }
 
     detected_lang = info.language or "unknown"
     log.info(f"faster-whisper: language={detected_lang}, {len(raw_segments)} segments")
 
-    # ── Step 4: Segment confidence filter ────────────────────────────────────
-    good_segments = []
+    # ── Step 4: Confidence filter ─────────────────────────────────────────────
+    good_segments: list[dict] = []
     for seg in raw_segments:
         no_speech_prob = getattr(seg, "no_speech_prob", 0.0) or 0.0
         if no_speech_prob < _SEGMENT_NOISE_THRESHOLD:
@@ -339,27 +373,51 @@ def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
                 "confidence": round(1.0 - no_speech_prob, 2),
             })
 
-    log.info(f"Segments: {len(raw_segments)} raw → {len(good_segments)} after confidence filter")
-
-    # ── Step 5: Build clean text ──────────────────────────────────────────────
     if good_segments:
         clean_text = " ".join(s["text"] for s in good_segments).strip()
-        avg_conf = round(sum(s["confidence"] for s in good_segments) / len(good_segments), 2)
-        vad_label = "speech"
+        avg_conf   = round(sum(s["confidence"] for s in good_segments) / len(good_segments), 2)
+        vad_label  = "speech"
     else:
         clean_text = " ".join(seg.text.strip() for seg in raw_segments).strip()
-        avg_conf = 0.1
-        vad_label = "low_confidence"
+        avg_conf   = 0.1
+        vad_label  = "low_confidence"
 
     word_count = len(clean_text.split()) if clean_text else 0
     log.info(f"Transcription: {word_count} words, avg_confidence={avg_conf}, vad={vad_label}")
-
     return {
         "text":       clean_text,
         "language":   detected_lang,
         "duration_s": round(duration_s, 1),
-        "segments":   good_segments[:30],   # cap at 30 segments
+        "segments":   good_segments[:30],
         "vad":        vad_label,
         "confidence": avg_conf,
         "word_count": word_count,
     }
+
+
+def transcribe_audio(file_bytes: bytes, filename: str) -> dict:
+    """
+    Transcribe audio — NEVER raises; always returns a result dict.
+
+    Primary:  Groq Whisper API (zero local memory — safe on all container sizes).
+    Fallback: local faster-whisper (may OOM on containers ≤512 MB RAM).
+    """
+    from ..config import settings
+
+    # ── Primary: Groq Whisper API ─────────────────────────────────────────────
+    if settings.groq_api_key:
+        try:
+            return _transcribe_via_groq(file_bytes, filename)
+        except ValueError as exc:
+            # File-size limit hit — local model won't help either; return immediately
+            log.warning(f"Groq Whisper rejected file: {exc}")
+            return {
+                "text": "", "language": "unknown", "duration_s": 0.0,
+                "segments": [], "vad": "decode_error", "confidence": 0.0,
+                "word_count": 0, "error": str(exc),
+            }
+        except Exception as exc:
+            log.warning(f"Groq Whisper API failed ({exc}); falling back to local model")
+
+    # ── Fallback: local faster-whisper ────────────────────────────────────────
+    return _transcribe_local(file_bytes, filename)
