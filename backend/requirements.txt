@@ -6,14 +6,16 @@ pydantic==2.10.3
 pydantic-settings==2.6.1
 
 # LangChain + LangGraph
-langchain==0.3.11
-langchain-core==0.3.25
-langchain-groq==0.2.3
-langchain-google-genai==4.2.5
-langchain-community==0.3.11
-langchain-huggingface==0.1.2
-langchain-text-splitters==0.3.3
-langgraph==0.2.59
+# Use minimum-version bounds (not exact pins) — the langchain ecosystem has
+# chained cross-deps on langchain-core that differ per package. Let pip solve it.
+langchain>=0.3.11,<0.4.0
+langchain-core>=0.3.29,<0.4.0
+langchain-groq>=0.2.3
+langchain-google-genai>=4.2.5
+langchain-community>=0.3.11,<0.4.0
+langchain-huggingface>=0.1.2
+langchain-text-splitters>=0.3.3,<0.4.0
+langgraph>=0.2.59,<0.3.0
 
 # Vector store
 faiss-cpu==1.9.0
