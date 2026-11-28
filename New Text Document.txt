@@ -1,0 +1,32 @@
+8. Sample Test Cases 
+
+Test Case 1 — Audio Transcription + Summary 
+Input: Audio lecture (5 min) 
+Expected: Agent transcribes → produces 1-line summary + 3 bullets + 5-sentence summary + 
+duration. 
+
+Test Case 2 — PDF + Natural Language Query 
+Input: PDF (3 pages) containing meeting notes + query: "What are the action items?" 
+Expected: Agent extracts text → finds and returns action items only. 
+
+Test Case 3 — Image with Code 
+Input: Image screenshot containing a code snippet + prompt "Explain" 
+Expected: Agent OCRs → detects language → explains + warns about any bugs. 
+
+Test Case 4 — Cross-Input Multi-Tool Chain (New) 
+Input: PDF containing a YouTube URL + query: "Hit the YT URL in this PDF and give me a 
+summary of it" 
+Expected: Agent extracts PDF text → detects YouTube URL → fetches transcript → returns 1
+line + bullets + 5-sentence summary. No user prompting between steps. 
+
+Test Case 5 — Multi-File Unified Query (New) 
+Input: An audio file + a PDF document + query: "Do the audio and the document discuss the 
+same topic?" 
+Expected: Agent transcribes audio → parses PDF → compares content → returns a 
+comparative analysis. 
+
+9. Bonus (Extra Credit) 
+• Cost estimator: approximate token/API cost per plan prior to execution, shown in the UI. 
+• Streaming output: stream agent responses token-by-token in the chat UI. 
+• Tool call visualization: show a real-time graph or step list of which tools were invoked 
+and in what order.

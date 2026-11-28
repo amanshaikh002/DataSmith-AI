@@ -13,6 +13,15 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_model: str = "llama-3.1-8b-instant"
 
+    # Safe output-token budgets & Groq rate-limit settings
+    # qwen/qwen3.8-27b enforces 30 RPM, 8,000 TPM, and 1,000 Output TPM (OTPM)
+    llm_max_output_tokens: int = 700
+    llm_task_max_tokens: int = 350
+    groq_rpm_limit: int = 30
+    groq_tpm_limit: int = 8000
+    groq_otpm_limit: int = 1000
+    llm_rate_limit_enabled: bool = True
+
     cors_origins: str = "http://localhost:5173,http://localhost:8000"
     max_file_size_mb: int = 50
     session_ttl_seconds: int = 3600

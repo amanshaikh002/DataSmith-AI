@@ -1,30 +1,33 @@
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { Message as MsgType } from "../hooks/useSSEChat";
+import { Message as MsgType, ToolStep } from "../hooks/useSSEChat";
+import { MultimodalProgress } from "./MultimodalProgress";
+import { FileText, Image as ImageIcon, Music, Paperclip, ChevronDown, ChevronRight, Copy, RefreshCcw, ThumbsUp, ThumbsDown, AlertTriangle, CheckCircle2, Loader2, PlayCircle } from "lucide-react";
 
 /* ── helpers ──────────────────────────────────────────────── */
-const FILE_ICON: Record<string, string> = {
-  pdf: "📄", mp3: "🎵", wav: "🎵", m4a: "🎵", jpg: "🖼️", jpeg: "🖼️", png: "🖼️",
-};
-function icon(name: string) {
-  return FILE_ICON[name.split(".").pop()?.toLowerCase() ?? ""] ?? "📎";
+function getFileIcon(name: string) {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "pdf") return <FileText size={14} className="text-red-400" />;
+  if (["mp3", "wav", "m4a"].includes(ext)) return <Music size={14} className="text-blue-400" />;
+  if (["jpg", "jpeg", "png", "webp", "gif"].includes(ext)) return <ImageIcon size={14} className="text-emerald-400" />;
+  return <Paperclip size={14} className="text-gray-400" />;
 }
 
 /* ── Streaming text with word-reveal ─────────────────────── */
 function StreamingText({ chunks, done, content }: { chunks?: string[]; done: boolean; content: string }) {
   if (done || !chunks?.length) {
     return (
-      <div className="md" style={{ fontSize: 15, lineHeight: 1.78 }}>
+      <div className="markdown-body">
         <ReactMarkdown>{content}</ReactMarkdown>
       </div>
     );
   }
   return (
-    <div style={{ fontSize: 15, lineHeight: 1.78, color: "#d4d4d4", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+    <div className="markdown-body text-infera-textPrimary/80">
       {chunks.map((chunk, i) => (
-        <span key={i} className="stream-chunk">{chunk}</span>
+        <span key={i} className="animate-[fadeIn_0.1s_ease-out]">{chunk}</span>
       ))}
-      <span className="cursor" />
+      <span className="streaming-cursor" />
     </div>
   );
 }
@@ -34,43 +37,38 @@ function ExtractedCard({ entries }: { entries: { file: string; text: string }[] 
   const [open, setOpen] = useState(false);
   if (!entries.length) return null;
   return (
-    <div style={{ marginBottom: 12, borderRadius: 12, border: "1px solid #1f1f2e", overflow: "hidden" }}>
+    <div className="mb-4 premium-card overflow-hidden">
       <button
         onClick={() => setOpen(o => !o)}
-        style={{
-          width: "100%", display: "flex", alignItems: "center", gap: 10,
-          padding: "10px 14px", background: "#141420",
-          border: "none", cursor: "pointer", textAlign: "left",
-        }}
+        className="w-full flex items-center gap-3 p-3 bg-infera-card hover:bg-infera-cardHover border-none cursor-pointer text-left transition-colors"
       >
-        <span style={{ fontSize: 14 }}>📄</span>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 11, color: "#555", textTransform: "uppercase", letterSpacing: "0.08em", fontWeight: 600 }}>
-            Extracted Text · {entries.length} file{entries.length > 1 ? "s" : ""}
+        <FileText size={16} className="text-infera-textSecondary" />
+        <div className="flex-1 min-w-0">
+          <div className="text-[11px] font-semibold text-infera-textSecondary tracking-widest uppercase">
+            Document Extraction · {entries.length} file{entries.length > 1 ? "s" : ""}
           </div>
           {!open && (
-            <div style={{ fontSize: 12, color: "#666", marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 380 }}>
+            <div className="text-[12px] text-infera-textSecondary/70 mt-0.5 truncate">
               {entries[0].text.slice(0, 80)}…
             </div>
           )}
         </div>
-        <span style={{ color: "#444", fontSize: 12, flexShrink: 0 }}>{open ? "▲" : "▼"}</span>
+        <div className="text-infera-textSecondary">
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </div>
       </button>
 
       {open && (
-        <div style={{ borderTop: "1px solid #1f1f2e" }}>
+        <div className="border-t border-infera-border bg-infera-bg2">
           {entries.map((e, i) => (
-            <div key={i} style={{ padding: "12px 14px", borderBottom: i < entries.length - 1 ? "1px solid #1a1a28" : "none", background: "#0f0f1a" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
-                <span style={{ fontSize: 13 }}>{icon(e.file)}</span>
-                <span style={{ fontSize: 12, color: "#818cf8", fontWeight: 600 }}>{e.file}</span>
+            <div key={i} className={`p-4 ${i < entries.length - 1 ? "border-b border-infera-border" : ""}`}>
+              <div className="flex items-center gap-2 mb-2">
+                {getFileIcon(e.file)}
+                <span className="text-[12px] font-semibold text-infera-accent2">{e.file}</span>
               </div>
-              <pre style={{
-                fontSize: 12, color: "#777", lineHeight: 1.65,
-                whiteSpace: "pre-wrap", wordBreak: "break-word",
-                fontFamily: "monospace", maxHeight: 220, overflowY: "auto",
-                margin: 0,
-              }}>{e.text.slice(0, 800)}{e.text.length > 800 ? "\n…" : ""}</pre>
+              <pre className="text-[12px] text-infera-textSecondary/90 whitespace-pre-wrap font-mono max-h-[200px] overflow-y-auto custom-scrollbar m-0 bg-transparent border-none p-0">
+                {e.text.slice(0, 800)}{e.text.length > 800 ? "\n…" : ""}
+              </pre>
             </div>
           ))}
         </div>
@@ -79,75 +77,71 @@ function ExtractedCard({ entries }: { entries: { file: string; text: string }[] 
   );
 }
 
-/* ── Plan trace / tool chain ─────────────────────────────── */
-type ToolStep = { tool: string; status: string; duration_ms?: number };
-function PlanCard({ steps }: { steps: ToolStep[] }) {
+/* ── Agent Workflow / Plan trace ─────────────────────────── */
+function AgentWorkflow({ steps }: { steps: ToolStep[] }) {
   const [open, setOpen] = useState(true);
   if (!steps.length) return null;
 
   const doneCount = steps.filter(s => s.status === "done").length;
-  const allDone   = doneCount === steps.length;
+  const allDone = doneCount === steps.length;
 
-  const STATUS: Record<string, { icon: string; color: string; bg: string }> = {
-    pending: { icon: "○", color: "#444",    bg: "transparent" },
-    running: { icon: "●", color: "#818cf8", bg: "rgba(129,140,248,0.08)" },
-    done:    { icon: "✓", color: "#34d399", bg: "rgba(52,211,153,0.07)" },
-    error:   { icon: "✗", color: "#f87171", bg: "rgba(248,113,113,0.07)" },
+  const STATUS_UI = {
+    pending: { icon: <PlayCircle size={14} />, color: "text-gray-500", bg: "transparent" },
+    running: { icon: <Loader2 size={14} className="animate-spin" />, color: "text-infera-accent2", bg: "bg-infera-accent1/5" },
+    done:    { icon: <CheckCircle2 size={14} />, color: "text-emerald-500", bg: "bg-emerald-500/5" },
+    error:   { icon: <AlertTriangle size={14} />, color: "text-red-500", bg: "bg-red-500/5" },
   };
 
   return (
-    <div style={{ marginBottom: 12, borderRadius: 12, border: "1px solid #1f1f2e", overflow: "hidden" }}>
+    <div className="mb-4 premium-card overflow-hidden border border-infera-accent1/20">
       <button
         onClick={() => setOpen(o => !o)}
-        style={{
-          width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between",
-          padding: "10px 14px", background: "#141420", border: "none", cursor: "pointer",
-        }}
+        className="w-full flex items-center justify-between p-3 bg-infera-bg2/50 hover:bg-infera-bg2 transition-colors border-b border-infera-border"
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {/* spinning / done indicator */}
-          {allDone ? (
-            <span style={{ width: 18, height: 18, borderRadius: "50%", background: "rgba(52,211,153,0.15)", border: "1.5px solid #34d399", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "#34d399" }}>✓</span>
-          ) : (
-            <span style={{ width: 18, height: 18, borderRadius: "50%", border: "1.5px solid #818cf8", borderTopColor: "transparent", display: "inline-block", animation: "spin 0.8s linear infinite" }} />
-          )}
-          <span style={{ fontSize: 12, color: "#888", fontWeight: 500 }}>
-            {allDone ? `Completed ${doneCount} steps` : `Running step ${doneCount + 1} of ${steps.length}`}
+        <div className="flex items-center gap-3">
+          <div className="flex items-center justify-center w-6 h-6 rounded-full bg-infera-accent1/10 text-infera-accent2">
+            {allDone ? <CheckCircle2 size={14} className="text-emerald-500" /> : <Loader2 size={14} className="animate-spin" />}
+          </div>
+          <span className="text-[13px] font-semibold tracking-wide">
+            {allDone ? `Agent Workflow Completed` : `Agent Processing (${doneCount}/${steps.length})`}
           </span>
         </div>
-        <span style={{ fontSize: 11, color: "#444" }}>{open ? "▲" : "▼"}</span>
+        <div className="text-infera-textSecondary">
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </div>
       </button>
 
       {open && (
-        <div style={{ background: "#0f0f1a", padding: "6px 0" }}>
+        <div className="bg-[#0A0B10] p-2 flex flex-col">
           {steps.map((s, i) => {
-            const st = STATUS[s.status] ?? STATUS.pending;
+            const st = STATUS_UI[s.status as keyof typeof STATUS_UI] ?? STATUS_UI.pending;
             return (
               <div
                 key={i}
-                className="step-enter"
-                style={{
-                  display: "flex", alignItems: "center", gap: 10,
-                  padding: "7px 14px",
-                  background: st.bg,
-                  animationDelay: `${i * 0.06}s`, opacity: 0,
-                }}
+                className={`flex items-start gap-3 py-2.5 px-3 rounded-lg animate-[fadeIn_0.3s_ease-out] ${st.bg}`}
               >
-                {/* connector line */}
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", flexShrink: 0, width: 18 }}>
-                  {i > 0 && <div style={{ width: 1, height: 6, background: "#222", marginBottom: 2 }} />}
-                  <span style={{ color: st.color, fontSize: 12, fontWeight: 700, lineHeight: 1 }}>{st.icon}</span>
-                  {i < steps.length - 1 && <div style={{ width: 1, height: 6, background: "#222", marginTop: 2 }} />}
+                <div className="flex flex-col items-center mt-0.5 w-4">
+                  <div className={st.color}>{st.icon}</div>
+                  {i < steps.length - 1 && <div className="w-px h-6 bg-infera-border mt-1" />}
                 </div>
-                <span style={{ fontSize: 13, color: s.status === "done" ? "#ccc" : s.status === "running" ? "#818cf8" : "#555", fontFamily: "monospace", flex: 1 }}>
-                  {s.tool}
-                </span>
-                {s.status === "running" && (
-                  <span style={{ fontSize: 11, color: "#818cf8" }}>running…</span>
-                )}
-                {s.status === "done" && s.duration_ms !== undefined && (
-                  <span style={{ fontSize: 11, color: "#444" }}>{s.duration_ms}ms</span>
-                )}
+                <div className="flex-1 min-w-0 flex flex-col">
+                  <div className="flex items-center justify-between">
+                    <span className={`text-[13px] font-mono ${s.status === 'done' ? 'text-infera-textPrimary/80' : st.color}`}>
+                      {s.tool}
+                    </span>
+                    {s.status === "done" && s.duration_ms !== undefined && (
+                      <span className="text-[11px] text-infera-textSecondary font-mono">{s.duration_ms}ms</span>
+                    )}
+                  </div>
+                  {s.status === "running" && (
+                    <span className="text-[11px] text-infera-accent2 mt-1">Executing tool...</span>
+                  )}
+                  {s.status === "done" && s.result_preview && (
+                    <div className="text-[11px] text-infera-textSecondary mt-1 truncate max-w-full">
+                      ↳ {s.result_preview}
+                    </div>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -157,12 +151,43 @@ function PlanCard({ steps }: { steps: ToolStep[] }) {
   );
 }
 
+/* ── Error Card ──────────────────────────────────────────── */
+function ErrorCard({ content }: { content: string }) {
+  const [open, setOpen] = useState(false);
+  const cleanMsg = content.replace("⚠️", "").trim();
+
+  return (
+    <div className="premium-card border-red-500/20 bg-[#160a0a] overflow-hidden mb-4 max-w-2xl">
+      <div className="p-4 flex items-start gap-3">
+        <AlertTriangle size={20} className="text-red-500 shrink-0 mt-0.5" />
+        <div className="flex-1">
+          <h4 className="text-sm font-semibold text-red-200">Something went wrong</h4>
+          <p className="text-[13px] text-red-200/70 mt-1">We couldn't complete this request right now.</p>
+          
+          <button 
+            onClick={() => setOpen(!open)}
+            className="text-[11px] font-medium text-red-400 mt-3 hover:text-red-300 transition-colors flex items-center gap-1"
+          >
+            {open ? "Hide technical details" : "Show technical details"}
+          </button>
+          
+          {open && (
+            <div className="mt-3 p-3 bg-red-950/40 rounded border border-red-500/10 text-[12px] font-mono text-red-300/80 break-words">
+              {cleanMsg}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ── Cost badge ───────────────────────────────────────────── */
 function CostLine({ tokens, estimate }: { tokens: number; estimate: string }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 14 }}>
-      <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#818cf8", flexShrink: 0 }} />
-      <span style={{ fontSize: 11, color: "#555" }}>{tokens.toLocaleString()} tokens · {estimate}</span>
+    <div className="flex items-center gap-2 mb-4 text-[11px] font-medium text-infera-textSecondary/60">
+      <div className="w-1.5 h-1.5 rounded-full bg-infera-accent2/50" />
+      {tokens.toLocaleString()} tokens • {estimate}
     </div>
   );
 }
@@ -173,29 +198,23 @@ export function MessageBubble({ msg }: { msg: MsgType }) {
 
   if (isUser) {
     return (
-      <div className="msg-in" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", marginBottom: 28 }}>
+      <div className="flex flex-col items-end w-full animate-[slideUp_0.3s_ease-out]">
+        
+        {/* User Attached Files */}
         {msg.files && msg.files.length > 0 && (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end", marginBottom: 8 }}>
+          <div className="flex flex-wrap gap-2 justify-end mb-2 max-w-[70%]">
             {msg.files.map((f, i) => (
-              <div key={i} style={{
-                background: "#161622", border: "1px solid #2a2a3a",
-                borderRadius: 20, padding: "6px 14px",
-                fontSize: 13, color: "#aaa",
-                display: "flex", alignItems: "center", gap: 6,
-              }}>
-                <span>{icon(f)}</span>
-                <span style={{ maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f}</span>
+              <div key={i} className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-infera-card border border-infera-border text-[12px] text-infera-textSecondary">
+                {getFileIcon(f)}
+                <span className="truncate max-w-[150px]">{f}</span>
               </div>
             ))}
           </div>
         )}
+        
+        {/* User Text Bubble */}
         {msg.content && (
-          <div style={{
-            background: "#1a1a2a", border: "1px solid #2a2a3a",
-            borderRadius: 20, borderTopRightRadius: 4,
-            padding: "12px 18px", fontSize: 15, color: "#e3e3e3",
-            maxWidth: "75%", wordBreak: "break-word", lineHeight: 1.65,
-          }}>
+          <div className="bg-infera-accent1/20 border border-infera-accent1/30 text-infera-textPrimary rounded-2xl rounded-tr-sm px-5 py-3 text-[15px] max-w-[75%] break-words leading-relaxed shadow-sm">
             {msg.content}
           </div>
         )}
@@ -205,35 +224,33 @@ export function MessageBubble({ msg }: { msg: MsgType }) {
 
   /* ── Assistant ── */
   const isDone = !msg.isStreaming;
+  const isError = msg.content?.startsWith("⚠️");
 
   return (
-    <div className="msg-in" style={{ display: "flex", gap: 14, marginBottom: 32, alignItems: "flex-start" }}>
-      {/* Star avatar */}
-      <div style={{ flexShrink: 0, width: 30, height: 30, marginTop: 2 }}>
-        <svg viewBox="0 0 24 24" style={{ width: 28, height: 28 }}>
-          <defs>
-            <linearGradient id="aGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#4285f4"/>
-              <stop offset="50%" stopColor="#9b59b6"/>
-              <stop offset="100%" stopColor="#e91e8c"/>
-            </linearGradient>
-          </defs>
-          <path fill="url(#aGrad)" d="M12 2C12 2 13.8 8.5 19 10C13.8 11.5 12 18 12 18C12 18 10.2 11.5 5 10C10.2 8.5 12 2 12 2Z"/>
-          <path fill="url(#aGrad)" d="M5 4C5 4 5.9 7.5 8.5 8.5C5.9 9.5 5 13 5 13C5 13 4.1 9.5 1.5 8.5C4.1 7.5 5 4 5 4Z" opacity="0.6"/>
-        </svg>
+    <div className="flex gap-4 w-full animate-[fadeIn_0.4s_ease-out]">
+      {/* AI Avatar */}
+      <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-infera-accent1 to-infera-accent3 flex items-center justify-center shrink-0 shadow-md shadow-infera-accent1/20 mt-1">
+        <span className="text-white font-bold text-[14px]">I</span>
       </div>
 
-      <div style={{ flex: 1, minWidth: 0 }}>
+      <div className="flex-1 min-w-0">
+        <div className="text-[13px] font-semibold text-infera-textPrimary mb-1 tracking-wide">INFERA AI</div>
+        
         {/* Clarification badge */}
         {msg.isFollowup && (
-          <div style={{
-            display: "inline-flex", alignItems: "center", gap: 6,
-            fontSize: 12, color: "#f59e0b",
-            background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.2)",
-            borderRadius: 20, padding: "3px 12px", marginBottom: 12,
-          }}>
-            <span>?</span> Needs clarification
+          <div className="inline-flex items-center gap-1.5 text-[12px] text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded-full px-3 py-1 font-medium mb-3">
+            <span className="font-bold">?</span> Needs clarification
           </div>
+        )}
+
+        {/* ── Multimodal pipeline progress ── */}
+        {((msg.modalityStatuses && msg.modalityStatuses.length > 0) || msg.fusionStatus) && (
+          <MultimodalProgress
+            modalityStatuses={msg.modalityStatuses}
+            fusionStatus={msg.fusionStatus}
+            isStreaming={msg.isStreaming}
+            hasContent={Boolean(msg.content)}
+          />
         )}
 
         {/* ── Extracted text ── */}
@@ -243,25 +260,53 @@ export function MessageBubble({ msg }: { msg: MsgType }) {
 
         {/* ── Tool chain / plan trace ── */}
         {msg.toolSteps && msg.toolSteps.length > 0 && (
-          <PlanCard steps={msg.toolSteps} />
+          <AgentWorkflow steps={msg.toolSteps} />
+        )}
+
+        {/* ── Error State ── */}
+        {isError ? (
+          <ErrorCard content={msg.content} />
+        ) : (
+          /* ── Response text ── */
+          <>
+            {(msg.content || msg.isStreaming) && (
+              <StreamingText
+                chunks={msg.chunks}
+                done={isDone}
+                content={msg.content}
+              />
+            )}
+            
+            {/* Three-dot while waiting for first chunk */}
+            {msg.isStreaming && !msg.content && (
+              <div className="flex gap-1.5 mt-2 h-6 items-center">
+                <span className="w-1.5 h-1.5 rounded-full bg-infera-accent2/60 animate-bounce" style={{ animationDelay: "0ms" }} />
+                <span className="w-1.5 h-1.5 rounded-full bg-infera-accent2/60 animate-bounce" style={{ animationDelay: "150ms" }} />
+                <span className="w-1.5 h-1.5 rounded-full bg-infera-accent2/60 animate-bounce" style={{ animationDelay: "300ms" }} />
+              </div>
+            )}
+          </>
         )}
 
         {/* ── Cost ── */}
-        {msg.cost && <CostLine tokens={msg.cost.tokens} estimate={msg.cost.estimate} />}
+        {isDone && msg.cost && <CostLine tokens={msg.cost.tokens} estimate={msg.cost.estimate} />}
 
-        {/* ── Response text ── */}
-        {(msg.content || msg.isStreaming) && (
-          <StreamingText
-            chunks={msg.chunks}
-            done={isDone}
-            content={msg.content}
-          />
-        )}
-
-        {/* Three-dot while waiting for first chunk */}
-        {msg.isStreaming && !msg.content && (
-          <div style={{ paddingTop: 4 }}>
-            <span className="dot" /><span className="dot" /><span className="dot" />
+        {/* Action Buttons (Only show when done and not an error) */}
+        {isDone && !isError && (
+          <div className="flex items-center gap-2 mt-4">
+            <button className="p-1.5 text-infera-textSecondary hover:text-infera-textPrimary hover:bg-infera-card rounded-md transition-colors" title="Copy">
+              <Copy size={14} />
+            </button>
+            <button className="p-1.5 text-infera-textSecondary hover:text-infera-textPrimary hover:bg-infera-card rounded-md transition-colors" title="Regenerate">
+              <RefreshCcw size={14} />
+            </button>
+            <div className="w-px h-3 bg-infera-border mx-1" />
+            <button className="p-1.5 text-infera-textSecondary hover:text-emerald-400 hover:bg-emerald-400/10 rounded-md transition-colors" title="Good response">
+              <ThumbsUp size={14} />
+            </button>
+            <button className="p-1.5 text-infera-textSecondary hover:text-red-400 hover:bg-red-400/10 rounded-md transition-colors" title="Bad response">
+              <ThumbsDown size={14} />
+            </button>
           </div>
         )}
       </div>

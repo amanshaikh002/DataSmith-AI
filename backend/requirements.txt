@@ -1,9 +1,9 @@
-fastapi==0.115.5
-uvicorn[standard]==0.32.1
-python-multipart==0.0.17
-sse-starlette==2.1.3
-pydantic==2.10.3
-pydantic-settings==2.6.1
+fastapi>=0.115.5
+uvicorn[standard]>=0.32.1
+python-multipart>=0.0.17
+sse-starlette>=2.1.3
+pydantic>=2.10.3
+pydantic-settings>=2.6.1
 
 # LangChain + LangGraph
 # Use minimum-version bounds (not exact pins) — the langchain ecosystem has
@@ -19,30 +19,30 @@ langgraph>=0.2.59,<0.3.0
 # Import is lazy in _build_llm() — install separately if GEMINI_API_KEY is ever set.
 
 # Vector store
-faiss-cpu==1.9.0
+faiss-cpu>=1.9.0.post1
 
 # HuggingFace embeddings (local, no API key)
-sentence-transformers==3.3.1
+sentence-transformers>=3.3.1
 
 # PDF
-pymupdf==1.24.14
+pymupdf>=1.24.14
 
 # OCR — pytesseract wraps system Tesseract binary (~50MB vs EasyOCR's 500MB)
-pytesseract==0.3.13
-pillow==11.0.0
-numpy==1.26.4
+pytesseract>=0.3.13
+pillow>=11.0.0
+numpy>=1.26.4
 
 # Audio transcription — faster-whisper uses CTranslate2 (no build step, prebuilt wheels)
-faster-whisper==1.1.0
-torch==2.5.1+cpu
+faster-whisper>=1.1.0
+torch>=2.5.1
 # Pure-Python MP3/OGG/FLAC decoder — works without ffmpeg on all platforms
-miniaudio==1.61
+miniaudio>=1.61
 
 # YouTube
-youtube-transcript-api==0.6.3
+youtube-transcript-api>=0.6.3
 
 # HTTP
-httpx==0.28.0
+httpx>=0.28.0
 
 # Utilities
-python-dotenv==1.0.1
+python-dotenv>=1.0.1

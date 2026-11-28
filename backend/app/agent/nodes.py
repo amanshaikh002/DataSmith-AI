@@ -1,6 +1,7 @@
 import json
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict
 
 from langchain_groq import ChatGroq
@@ -8,30 +9,10 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..config import settings
 from ..tools.extractor import ocr_image, extract_pdf, transcribe_audio
+from ..tools.tasks import fuse_modalities, is_rate_limit_error
+from ..llm_client import invoke_llm, get_request_usage_tracker
 from ..rag.pipeline import build_index, retrieve
 from .state import AgentState
-
-def _build_llm():
-    if settings.use_gemini:
-        from langchain_google_genai import ChatGoogleGenerativeAI
-        return ChatGoogleGenerativeAI(
-            model=settings.gemini_model,
-            google_api_key=settings.gemini_api_key,
-            temperature=0.2,
-        )
-    return ChatGroq(
-        model=settings.groq_model,
-        groq_api_key=settings.groq_api_key,
-        temperature=0.2,
-    )
-
-_llm = None
-
-def _get_llm():
-    global _llm
-    if _llm is None:
-        _llm = _build_llm()
-    return _llm
 
 YOUTUBE_RE = re.compile(
     r"(https?://)?(www\.)?(youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_\-]{11})"
@@ -109,20 +90,50 @@ def _event(state: AgentState, type_: str, **data) -> None:
     state["events"].append({"type": type_, **data})
 
 
+def _record_stage_timing(
+    state: AgentState,
+    stage_name: str,
+    t0: float,
+    start_ts: str,
+    status: str = "done",
+    error_category: str | None = None,
+) -> None:
+    timings = state.setdefault("stage_timings", {})
+    timings[stage_name] = {
+        "start_timestamp": start_ts,
+        "end_timestamp": datetime.now(timezone.utc).isoformat(),
+        "duration_ms": round((time.time() - t0) * 1000, 2),
+        "status": status,
+        "error_category": error_category,
+    }
+
+
+def _inc_rate_limit_error(state: AgentState) -> None:
+    timings = state.setdefault("stage_timings", {})
+    timings["_rate_limit_errors"] = int(timings.get("_rate_limit_errors", 0)) + 1
+
+
 def extract_inputs_node(state: AgentState) -> AgentState:
     """
     OCR images, parse PDFs, transcribe audio for all uploaded files.
-    Always emits an 'extracted' SSE event per file — even on failure or silence.
-    Audio returns a rich dict; others return plain text.
+    Always emits an 'extracted' SSE event per file and tracks per-file
+    modality_progress / modality_statuses — isolating partial failures.
     """
+    t_stage = time.time()
+    ts_start = datetime.now(timezone.utc).isoformat()
     extracted: Dict[str, str] = {}
     audio_metadata: Dict[str, Any] = {}   # {filename: transcription metadata dict}
+    modality_statuses: Dict[str, Any] = {}
 
     for filename, file_bytes in state.get("raw_files", {}).items():
         ftype = state["file_types"].get(filename, "text")
         t0 = time.time()
         text = ""
         event_extra: Dict[str, Any] = {}
+        status = "done"
+        err_msg: str | None = None
+
+        _event(state, "modality_progress", file=filename, file_type=ftype, status="processing")
 
         try:
             if ftype == "image":
@@ -143,12 +154,15 @@ def extract_inputs_node(state: AgentState) -> AgentState:
                     "word_count": meta.get("word_count", 0),
                 }
                 # If silence or error, still produce a descriptive placeholder
-                if not text:
-                    vad = meta.get("vad", "unknown")
+                vad = meta.get("vad", "unknown")
+                if "error" in vad:
+                    status = "error"
+                    err_msg = str(meta.get("error", "Audio extraction error"))
+                    if not text:
+                        text = f"[Audio extraction error: {err_msg}]"
+                elif not text:
                     if vad == "silence":
                         text = "[Audio contains silence — no speech detected]"
-                    elif "error" in vad:
-                        text = f"[Audio extraction error: {meta.get('error', 'unknown')}]"
                     else:
                         text = "[Audio transcription produced no text]"
 
@@ -156,11 +170,30 @@ def extract_inputs_node(state: AgentState) -> AgentState:
                 text = file_bytes.decode("utf-8", errors="replace")
 
         except Exception as exc:
+            status = "error"
+            err_msg = str(exc)
             text = f"[Extraction failed: {exc}]"
             _event(state, "error", message=f"Could not extract {filename}: {exc}", recoverable=True)
 
         duration_ms = round((time.time() - t0) * 1000)
         extracted[filename] = text
+        modality_statuses[filename] = {
+            "file_type": ftype,
+            "status": status,
+            "duration_ms": duration_ms,
+            "error": err_msg,
+            "chars": len(text) if status == "done" else 0,
+        }
+
+        _event(
+            state,
+            "modality_progress",
+            file=filename,
+            file_type=ftype,
+            status=status,
+            duration_ms=duration_ms,
+            **({"error": err_msg} if err_msg else {}),
+        )
 
         # Always emit extracted event — guaranteed regardless of outcome
         _event(state, "extracted",
@@ -171,6 +204,7 @@ def extract_inputs_node(state: AgentState) -> AgentState:
                **event_extra)
 
     state["extracted_texts"] = extracted
+    state["modality_statuses"] = modality_statuses
 
     # Store audio metadata for downstream nodes
     if audio_metadata:
@@ -180,15 +214,27 @@ def extract_inputs_node(state: AgentState) -> AgentState:
     combined = state.get("user_query", "") + " " + " ".join(extracted.values())
     urls = [m.group(0) for m in YOUTUBE_RE.finditer(combined)]
     state["detected_urls"] = list(set(urls))
+    has_err = any(st.get("status") == "error" for st in modality_statuses.values())
+    has_ok = any(st.get("status") == "done" for st in modality_statuses.values())
+    stage_status = "partial" if (has_err and has_ok) else ("error" if has_err else "done")
+    _record_stage_timing(state, "extract_inputs", t_stage, ts_start, status=stage_status)
     return state
 
 
 def build_rag_index_node(state: AgentState) -> AgentState:
-    """Chunk and index all extracted texts into an in-memory FAISS index."""
+    """Chunk and index valid extracted texts into an in-memory FAISS index."""
+    t_stage = time.time()
+    ts_start = datetime.now(timezone.utc).isoformat()
     texts = state.get("extracted_texts", {})
-    if texts:
-        combined = "\n\n".join(f"[{fn}]\n{txt}" for fn, txt in texts.items())
+    statuses = state.get("modality_statuses", {})
+    valid_texts = {
+        fn: txt for fn, txt in texts.items()
+        if statuses.get(fn, {}).get("status", "done") != "error" and txt.strip()
+    }
+    if valid_texts:
+        combined = "\n\n".join(f"[{fn}]\n{txt}" for fn, txt in valid_texts.items())
         state["_rag_index"] = build_index(combined)
+    _record_stage_timing(state, "build_rag_index", t_stage, ts_start, status="done" if valid_texts else "skipped")
     return state
 
 
@@ -222,6 +268,8 @@ def _heuristic_is_clear(query: str, has_files: bool) -> bool:
 
 def detect_intent_node(state: AgentState) -> AgentState:
     """Classify intent, ambiguity type, confidence; produce minimum viable tool plan."""
+    t_stage = time.time()
+    ts_start = datetime.now(timezone.utc).isoformat()
     query = state.get("user_query", "").strip()
     has_files = bool(state.get("raw_files"))
     extracted_summary = "\n".join(
@@ -237,12 +285,30 @@ def detect_intent_node(state: AgentState) -> AgentState:
     if state.get("detected_urls"):
         user_msg += f"\n\nDetected YouTube/URLs: {', '.join(state['detected_urls'])}"
 
-    response = _get_llm().invoke([SystemMessage(content=INTENT_SYSTEM), HumanMessage(content=user_msg)])
     try:
-        parsed = json.loads(response.content)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*?\}", response.content, re.DOTALL)
-        parsed = json.loads(match.group(0)) if match else {}
+        response = invoke_llm(
+            [SystemMessage(content=INTENT_SYSTEM), HumanMessage(content=user_msg)],
+            max_tokens=settings.llm_task_max_tokens,
+            stage="detect_intent",
+        )
+        try:
+            parsed = json.loads(response.content)
+        except json.JSONDecodeError:
+            match = re.search(r"\{.*?\}", response.content, re.DOTALL)
+            parsed = json.loads(match.group(0)) if match else {}
+    except Exception as exc:
+        if is_rate_limit_error(exc):
+            _inc_rate_limit_error(state)
+            _event(state, "error", message=f"Intent classification rate-limited (429); using heuristic plan.", recoverable=True)
+            parsed = {
+                "intent": "summarize" if _SUMMARIZE_WORDS.search(query) else "answer_question",
+                "confidence": 0.75,
+                "ambiguity_type": "CLEAR" if (query or has_files) else "EMPTY",
+                "needs_clarification": not query and not has_files,
+                "plan": ["extract_text", "answer_question"] if has_files else ["answer_question"],
+            }
+        else:
+            raise
 
     # Pull out structured fields
     intent      = parsed.get("intent", "answer_question")
@@ -284,6 +350,7 @@ def detect_intent_node(state: AgentState) -> AgentState:
     state["detected_urls"] = list(set(state.get("detected_urls", []) + llm_urls))
 
     _event(state, "plan", steps=plan)
+    _record_stage_timing(state, "detect_intent", t_stage, ts_start)
     return state
 
 
@@ -299,6 +366,8 @@ _SUMMARIZE_WORDS = re.compile(r"\b(summarize|summarise|summary|summari[sz]ation|
 
 def plan_tools_node(state: AgentState) -> AgentState:
     """Validate MVT plan, estimate cost, emit cost event."""
+    t_stage = time.time()
+    ts_start = datetime.now(timezone.utc).isoformat()
     plan   = state.get("plan", [])
     intent = state.get("intent", "")
     query  = state.get("user_query", "")
@@ -339,17 +408,22 @@ def plan_tools_node(state: AgentState) -> AgentState:
         tokens=estimated_input_tokens + estimated_output_tokens,
         estimate=f"Free tier ({settings.active_model})",
     )
+    _record_stage_timing(state, "plan_tools", t_stage, ts_start)
     return state
 
 
 def rag_retrieve_node(state: AgentState) -> AgentState:
     """Retrieve relevant chunks from the FAISS index for the user query."""
+    t_stage = time.time()
+    ts_start = datetime.now(timezone.utc).isoformat()
     index = state.get("_rag_index")
     if index and state.get("user_query"):
         chunks = retrieve(index, state["user_query"], k=5)
         state["rag_context"] = "\n\n".join(chunks)
+        _record_stage_timing(state, "rag_retrieve", t_stage, ts_start, status="done")
     else:
         state["rag_context"] = ""
+        _record_stage_timing(state, "rag_retrieve", t_stage, ts_start, status="skipped")
     return state
 
 
@@ -357,7 +431,10 @@ def execute_tools_node(state: AgentState) -> AgentState:
     """Execute each tool in the plan sequentially, emit SSE events."""
     from ..tools.registry import run_tool
 
+    t_stage = time.time()
+    ts_start = datetime.now(timezone.utc).isoformat()
     results: Dict[str, Any] = {}
+    tool_records = state.setdefault("stage_timings", {}).setdefault("_tools", [])
     for tool_name in state.get("plan", []):
         _event(state, "tool_start", tool=tool_name)
         t0 = time.time()
@@ -366,76 +443,270 @@ def execute_tools_node(state: AgentState) -> AgentState:
             duration = round((time.time() - t0) * 1000)
             results[tool_name] = result
             preview = str(result)[:200] if result else ""
+            tool_records.append({"tool_name": tool_name, "duration_ms": duration, "status": "done"})
             _event(state, "tool_done", tool=tool_name, result_preview=preview, duration_ms=duration)
         except Exception as exc:
             duration = round((time.time() - t0) * 1000)
             results[tool_name] = {"error": str(exc)}
+            tool_records.append({"tool_name": tool_name, "duration_ms": duration, "status": "error"})
             _event(state, "error", message=f"Tool {tool_name} failed: {exc}", recoverable=True)
             _event(state, "tool_done", tool=tool_name, result_preview=f"Error: {exc}", duration_ms=duration)
 
     state["tool_results"] = results
+    _record_stage_timing(state, "execute_tools", t_stage, ts_start)
     return state
 
 
+def fuse_modalities_node(state: AgentState) -> AgentState:
+    """
+    Perform genuine cross-modal information fusion when 2+ valid sources are present.
+    Combines findings with source attribution, correlations, and contradictions.
+    """
+    t_stage = time.time()
+    ts_start = datetime.now(timezone.utc).isoformat()
+    extracted = state.get("extracted_texts", {})
+    file_types = state.get("file_types", {})
+    statuses = state.get("modality_statuses", {})
+    audio_meta = state.get("_audio_metadata", {})   # type: ignore[attr-defined]
+    rag_context = state.get("rag_context", "")
+
+    valid_sources: list[dict] = []
+    failed_sources: list[dict] = []
+
+    for fn, txt in extracted.items():
+        st = statuses.get(fn, {})
+        ftype = "url" if fn.startswith("youtube:") else file_types.get(fn, "text")
+        if st.get("status") == "error":
+            failed_sources.append({
+                "file": fn,
+                "file_type": ftype,
+                "error": st.get("error", "Extraction failed"),
+            })
+            continue
+        if txt and txt.strip():
+            valid_sources.append({
+                "file": fn,
+                "modality": ftype,
+                "text": txt,
+                "metadata": audio_meta.get(fn, {}) if ftype == "audio" else {},
+            })
+
+    if len(valid_sources) < 2:
+        state["fusion_context"] = {
+            "performed": False,
+            "failed_sources": failed_sources,
+        }
+        _record_stage_timing(state, "fuse_modalities", t_stage, ts_start, status="skipped")
+        return state
+
+    modalities = sorted({s["modality"] for s in valid_sources})
+    _event(
+        state,
+        "fusion_status",
+        status="running",
+        modalities=modalities,
+        source_count=len(valid_sources),
+    )
+    t0 = time.time()
+    try:
+        fusion = fuse_modalities(
+            sources=valid_sources,
+            user_query=state.get("user_query", ""),
+            rag_context=rag_context,
+            failed_sources=failed_sources,
+        )
+        duration_ms = round((time.time() - t0) * 1000)
+        fusion["duration_ms"] = duration_ms
+        state["fusion_context"] = fusion
+        _event(
+            state,
+            "fusion_status",
+            status="done",
+            modalities=fusion.get("modalities", modalities),
+            source_count=len(valid_sources),
+            correlations_count=len(fusion.get("correlations", [])),
+            contradictions_count=len(fusion.get("contradictions", [])),
+            duration_ms=duration_ms,
+        )
+        _record_stage_timing(state, "fuse_modalities", t_stage, ts_start, status="done")
+    except Exception as exc:
+        duration_ms = round((time.time() - t0) * 1000)
+        if is_rate_limit_error(exc):
+            _inc_rate_limit_error(state)
+        state["fusion_context"] = {
+            "performed": False,
+            "error": str(exc),
+            "failed_sources": failed_sources,
+        }
+        _event(
+            state,
+            "fusion_status",
+            status="error",
+            modalities=modalities,
+            error=str(exc),
+            duration_ms=duration_ms,
+        )
+        _record_stage_timing(
+            state,
+            "fuse_modalities",
+            t_stage,
+            ts_start,
+            status="error",
+            error_category="rate_limit" if is_rate_limit_error(exc) else "fusion_error",
+        )
+    return state
+
+
+def _format_rate_limit_fallback(
+    fusion_ctx: Dict[str, Any],
+    failed_files: list[dict],
+    tool_results: Dict[str, Any],
+    err_msg: str,
+) -> str:
+    """Build a truthful, structured response when final LLM synthesis hits HTTP 429."""
+    lines = [
+        "> **Notice (HTTP 429 Rate Limit):** Final LLM synthesis exceeded the provider's output-tokens-per-minute limit. "
+        "Below are the verified findings extracted before the rate limit occurred.",
+        "",
+    ]
+    if fusion_ctx.get("performed"):
+        if fusion_ctx.get("attributed_findings"):
+            lines.append("### Verified Findings by Source")
+            for item in fusion_ctx["attributed_findings"]:
+                src = item.get("source", "unknown")
+                mod = item.get("modality", "text")
+                lines.append(f"- **[{src} ({mod})]**")
+                for kp in item.get("key_points", []):
+                    lines.append(f"  - {kp}")
+            lines.append("")
+        if fusion_ctx.get("correlations"):
+            lines.append("### Cross-Modal Correlations (Inferred)")
+            for c in fusion_ctx["correlations"]:
+                lines.append(f"- {c}")
+            lines.append("")
+        if fusion_ctx.get("contradictions"):
+            lines.append("### Contradictions / Discrepancies")
+            for c in fusion_ctx["contradictions"]:
+                lines.append(f"- {c}")
+            lines.append("")
+        if fusion_ctx.get("synthesis_brief"):
+            lines.append("### Summary Brief")
+            lines.append(fusion_ctx["synthesis_brief"])
+            lines.append("")
+    elif tool_results:
+        lines.append("### Completed Tool Results")
+        for tname, res in tool_results.items():
+            if tname == "extract_text":
+                continue
+            lines.append(f"- **{tname}**: {str(res)[:400]}")
+        lines.append("")
+
+    if failed_files:
+        lines.append("### Failed Modalities")
+        for f in failed_files:
+            lines.append(f"- **{f['file']}** ({f.get('file_type', '?')}): {f.get('error', 'Processing failed')}")
+        lines.append("")
+
+    lines.append(f"*(Provider detail: {err_msg[:180]})*")
+    return "\n".join(lines).strip()
+
+
 def synthesize_node(state: AgentState) -> AgentState:
-    """Combine all tool results into a final text response."""
+    """Combine all tool results and cross-modal fusion context into a final text response."""
+    t_stage = time.time()
+    ts_start = datetime.now(timezone.utc).isoformat()
     tool_results = state.get("tool_results", {})
     rag_context  = state.get("rag_context", "")
     extracted    = state.get("extracted_texts", {})
     audio_meta   = state.get("_audio_metadata", {})   # type: ignore[attr-defined]
     file_types   = state.get("file_types", {})
+    statuses     = state.get("modality_statuses", {})
+    fusion_ctx   = state.get("fusion_context", {})
 
-    # ── Check if audio was the primary input ─────────────────────────────────
+    # ── Check if audio was the ONLY input modality ────────────────────────────
     audio_files = [fn for fn, ft in file_types.items() if ft == "audio"]
-    has_audio   = bool(audio_files)
+    non_audio_extracted = {
+        fn: txt for fn, txt in extracted.items()
+        if file_types.get(fn) != "audio" and statuses.get(fn, {}).get("status") != "error"
+    }
+    failed_files = [
+        {"file": fn, **st} for fn, st in statuses.items() if st.get("status") == "error"
+    ]
+    has_audio = bool(audio_files)
+    is_audio_only = has_audio and len(non_audio_extracted) == 0 and len(failed_files) == 0
+    fusion_performed = bool(fusion_ctx.get("performed"))
 
     context_parts = []
 
-    # ── Audio transcript section (rich metadata) ──────────────────────────────
+    # ── Audio metadata / transcript section ───────────────────────────────────
     if has_audio and audio_meta:
         for fn in audio_files:
             meta = audio_meta.get(fn, {})
             transcript_text = extracted.get(fn, "")
             is_real_transcript = meta.get("vad") == "speech" and meta.get("word_count", 0) > 0
 
-            audio_section = f"### Audio Transcription: {fn}\n"
-            audio_section += f"- Duration: {meta.get('duration_s', '?')}s\n"
-            audio_section += f"- Language detected: {meta.get('language', 'unknown').upper()}\n"
-            audio_section += f"- Confidence: {int(meta.get('confidence', 0) * 100)}%\n"
-            audio_section += f"- VAD status: {meta.get('vad', 'unknown')}\n"
-            audio_section += f"- Words transcribed: {meta.get('word_count', 0)}\n"
+            audio_section = f"### Audio Metadata: {fn}\n"
+            audio_section += f"- Duration: {meta.get('duration_s', '?')}s | Language: {meta.get('language', 'unknown').upper()} | Confidence: {int(meta.get('confidence', 0) * 100)}% | VAD: {meta.get('vad', 'unknown')} | Words: {meta.get('word_count', 0)}\n"
 
-            if is_real_transcript:
-                audio_section += f"\nFull transcript:\n{transcript_text}\n"
-                # Include first few timestamped segments
-                segs = meta.get("segments", [])[:5]
-                if segs:
-                    audio_section += "\nFirst segments (with timestamps):\n"
-                    for s in segs:
-                        audio_section += f"  [{s['start']:.1f}s → {s['end']:.1f}s] {s['text']} (conf: {s['confidence']})\n"
-            else:
-                audio_section += f"\nTranscript: {transcript_text}\n"
+            # Avoid duplicating full transcript when fusion_context already holds attributed findings
+            if not fusion_performed:
+                if is_real_transcript:
+                    audio_section += f"\nFull transcript:\n{transcript_text}\n"
+                    segs = meta.get("segments", [])[:5]
+                    if segs:
+                        audio_section += "\nFirst segments (with timestamps):\n"
+                        for s in segs:
+                            audio_section += f"  [{s['start']:.1f}s → {s['end']:.1f}s] {s['text']} (conf: {s['confidence']})\n"
+                else:
+                    audio_section += f"\nTranscript: {transcript_text}\n"
 
             context_parts.append(audio_section)
 
-    # ── Other extracted content ───────────────────────────────────────────────
-    non_audio_extracted = {fn: txt for fn, txt in extracted.items() if file_types.get(fn) != "audio"}
-    if non_audio_extracted:
-        context_parts.append(
-            "### Extracted Content\n" +
-            "\n".join(f"[{fn}]: {txt[:1000]}" for fn, txt in non_audio_extracted.items())
-        )
+    # ── Non-audio extracted content & RAG (only when fusion did NOT already distill them) ─
+    if not fusion_performed:
+        if non_audio_extracted:
+            context_parts.append(
+                "### Extracted Content (Source-Attributed)\n" +
+                "\n".join(
+                    f"[{fn} ({file_types.get(fn, 'text')})]: {txt[:1800]}"
+                    for fn, txt in non_audio_extracted.items()
+                )
+            )
+        if rag_context:
+            context_parts.append(f"### Relevant Document Sections\n{rag_context[:1500]}")
 
-    if rag_context:
-        context_parts.append(f"### Relevant Document Sections\n{rag_context}")
+    # ── Structured Cross-Modal Fusion (compact, non-redundant) ────────────────
+    if fusion_performed:
+        fusion_block = ["### Cross-Modal Information Fusion"]
+        if fusion_ctx.get("attributed_findings"):
+            fusion_block.append("Attributed Findings:\n" + json.dumps(fusion_ctx["attributed_findings"], indent=1))
+        if fusion_ctx.get("correlations"):
+            fusion_block.append("Correlations:\n- " + "\n- ".join(fusion_ctx["correlations"]))
+        if fusion_ctx.get("contradictions"):
+            fusion_block.append("Contradictions:\n- " + "\n- ".join(fusion_ctx["contradictions"]))
+        if fusion_ctx.get("synthesis_brief"):
+            fusion_block.append(f"Fusion Brief: {fusion_ctx['synthesis_brief']}")
+        context_parts.append("\n".join(fusion_block))
+
+    if failed_files:
+        failed_lines = [
+            f"- {f['file']} ({f.get('file_type', '?')}): {f.get('error', 'Processing failed')}"
+            for f in failed_files
+        ]
+        context_parts.append("### Failed Modalities (Partial Failure)\n" + "\n".join(failed_lines))
 
     if tool_results:
-        context_parts.append("### Tool Results\n" + json.dumps(tool_results, indent=2))
+        # Omit redundant extract_text summary and answer_question prose when fusion already ran
+        filtered_tools = {
+            k: v for k, v in tool_results.items()
+            if k != "extract_text" and not (fusion_performed and k == "answer_question")
+        }
+        if filtered_tools:
+            context_parts.append("### Tool Results\n" + json.dumps(filtered_tools, indent=1)[:1500])
 
     # ── Build synthesis prompt ────────────────────────────────────────────────
-    if has_audio and audio_meta:
+    if is_audio_only and audio_meta:
         first_meta = next(iter(audio_meta.values()), {})
-        vad = first_meta.get("vad", "unknown")
         any_real = any(
             m.get("vad") == "speech" and m.get("word_count", 0) > 0
             for m in audio_meta.values()
@@ -470,8 +741,6 @@ def synthesize_node(state: AgentState) -> AgentState:
                 "Suggest the user verify the audio file has audible speech."
             )
     else:
-        # Check if YouTube transcript result used metadata fallback
-        # run_tool returns {url: result_dict}; unwrap the first entry
         yt_results = tool_results.get("fetch_youtube_transcript", {})
         first_yt  = next(iter(yt_results.values()), {}) if yt_results else {}
         yt_source = first_yt.get("source", "")
@@ -493,11 +762,20 @@ def synthesize_node(state: AgentState) -> AgentState:
                 "3. A **5-sentence paragraph** expanding on what the video appears to cover\n"
                 "Note at the end: '*(Summary based on video metadata — full transcript unavailable from this server)*'"
             )
+        elif fusion_performed:
+            task_instruction = (
+                "Write a concise, well-structured unified response (under ~500 words) integrating all valid modalities above:\n"
+                "1. **Findings by Source**: summarize key verified facts from each file with explicit `[filename]` attribution.\n"
+                "2. **Cross-Modal Correlations & Contradictions**: explain how the modalities connect and note any discrepancies.\n"
+                "3. **Recommended Actions / Inspection Steps**: clearly distinguish **verified facts** from **diagnostic inferences**.\n"
+                "If any modality failed (under Failed Modalities), explicitly report it without fabricating content."
+            )
         else:
             task_instruction = (
                 "Based on all the above, provide a clear, well-formatted text response to the user's query. "
                 "Use markdown formatting where helpful (bullets, bold, headers). "
-                "If summarizing: include 1-line summary, 3 bullet points, 5-sentence paragraph."
+                "If summarizing: include 1-line summary, 3 bullet points, 5-sentence paragraph. "
+                "If any uploaded file failed to process, clearly note the failure."
             )
 
     synthesis_prompt = f"""User query: {state.get('user_query', '')}
@@ -506,8 +784,41 @@ def synthesize_node(state: AgentState) -> AgentState:
 
 TASK: {task_instruction}
 """
-    response = _get_llm().invoke([HumanMessage(content=synthesis_prompt)])
-    state["final_response"] = response.content
-    _event(state, "final", content=response.content)
+    try:
+        response = invoke_llm(
+            [HumanMessage(content=synthesis_prompt)],
+            max_tokens=settings.llm_max_output_tokens,
+            stage="synthesize",
+        )
+        state["final_response"] = response.content
+        _event(state, "final", content=response.content)
+        _record_stage_timing(state, "synthesize", t_stage, ts_start, status="done")
+    except Exception as exc:
+        if is_rate_limit_error(exc):
+            _inc_rate_limit_error(state)
+            _event(
+                state,
+                "error",
+                message="Provider rate limit (HTTP 429) exceeded during final synthesis. Returning verified findings from completed stages.",
+                recoverable=True,
+            )
+            fallback = _format_rate_limit_fallback(fusion_ctx, failed_files, tool_results, str(exc))
+            state["final_response"] = fallback
+            _event(state, "final", content=fallback)
+            _record_stage_timing(
+                state, "synthesize", t_stage, ts_start, status="error", error_category="rate_limit"
+            )
+        else:
+            _record_stage_timing(
+                state, "synthesize", t_stage, ts_start, status="error", error_category="llm_error"
+            )
+            raise
+
+    tracker = get_request_usage_tracker()
+    if tracker is not None and tracker.exact:
+        state["tokens_input"] = tracker.tokens_input
+        state["tokens_output"] = tracker.tokens_output
+        _event(state, "usage", **tracker.to_dict())
+
     _event(state, "done")
     return state

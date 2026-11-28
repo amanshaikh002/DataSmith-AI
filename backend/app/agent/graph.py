@@ -9,6 +9,7 @@ from .nodes import (
     plan_tools_node,
     rag_retrieve_node,
     execute_tools_node,
+    fuse_modalities_node,
     synthesize_node,
 )
 from .edges import route_after_clarification_check
@@ -24,6 +25,7 @@ def build_graph() -> StateGraph:
     graph.add_node("plan_tools", plan_tools_node)
     graph.add_node("rag_retrieve", rag_retrieve_node)
     graph.add_node("execute_tools", execute_tools_node)
+    graph.add_node("fuse_modalities", fuse_modalities_node)
     graph.add_node("synthesize", synthesize_node)
 
     graph.set_entry_point("extract_inputs")
@@ -39,7 +41,8 @@ def build_graph() -> StateGraph:
     graph.add_edge("ask_followup", END)
     graph.add_edge("plan_tools", "rag_retrieve")
     graph.add_edge("rag_retrieve", "execute_tools")
-    graph.add_edge("execute_tools", "synthesize")
+    graph.add_edge("execute_tools", "fuse_modalities")
+    graph.add_edge("fuse_modalities", "synthesize")
     graph.add_edge("synthesize", END)
 
     return graph.compile()

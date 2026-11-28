@@ -1,12 +1,31 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, useEffect } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { sendMessage, SSEEvent } from "../api/client";
+import { storage, Conversation } from "../utils/storage";
 
 export type ToolStep = {
   tool: string;
   status: "pending" | "running" | "done" | "error";
   duration_ms?: number;
   result_preview?: string;
+};
+
+export type ModalityStatus = {
+  file: string;
+  file_type: "image" | "pdf" | "audio" | "text" | "url";
+  status: "pending" | "processing" | "done" | "error";
+  duration_ms?: number;
+  error?: string;
+};
+
+export type FusionStatus = {
+  status: "running" | "done" | "error";
+  modalities: string[];
+  source_count?: number;
+  correlations_count?: number;
+  contradictions_count?: number;
+  duration_ms?: number;
+  error?: string;
 };
 
 export type Message = {
@@ -16,6 +35,8 @@ export type Message = {
   chunks?: string[];          // raw SSE chunks for stream animation
   files?: string[];
   extractedTexts?: { file: string; text: string }[];
+  modalityStatuses?: ModalityStatus[];
+  fusionStatus?: FusionStatus;
   planSteps?: string[];
   toolSteps?: ToolStep[];
   cost?: { tokens: number; estimate: string };
@@ -23,10 +44,70 @@ export type Message = {
   isFollowup?: boolean;
 };
 
-export function useSSEChat() {
+function inferModalityType(file: File): ModalityStatus["file_type"] {
+  const name = file.name.toLowerCase();
+  if (file.type === "application/pdf" || name.endsWith(".pdf")) return "pdf";
+  if (file.type.startsWith("image/") || /\.(jpg|jpeg|png|gif|webp)$/.test(name)) return "image";
+  if (file.type.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|flac|webm)$/.test(name)) return "audio";
+  return "text";
+}
+
+export function useSSEChat(conversationId?: string) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [currentConversationId, setCurrentConversationId] = useState<string | null>(conversationId || null);
   const sessionId = useRef(uuidv4());
+
+  // Load conversation on mount if ID provided
+  useEffect(() => {
+    if (conversationId) {
+      const conversation = storage.getConversation(conversationId);
+      if (conversation) {
+        setMessages(conversation.messages);
+        setCurrentConversationId(conversationId);
+        storage.setCurrentConversationId(conversationId);
+      }
+    } else {
+      // Check if there's a current conversation in storage
+      const currentId = storage.getCurrentConversationId();
+      if (currentId) {
+        const conversation = storage.getConversation(currentId);
+        if (conversation) {
+          setMessages(conversation.messages);
+          setCurrentConversationId(currentId);
+        }
+      }
+    }
+  }, [conversationId]);
+
+  // Save conversation to localStorage
+  const saveConversation = useCallback((title?: string) => {
+    if (!currentConversationId) {
+      // Create new conversation
+      const newId = uuidv4();
+      const newConversation: Conversation = {
+        id: newId,
+        title: title || "New Chat",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: messages
+      };
+      storage.saveConversation(newConversation);
+      setCurrentConversationId(newId);
+      storage.setCurrentConversationId(newId);
+    } else {
+      // Update existing conversation
+      const existing = storage.getConversation(currentConversationId);
+      if (existing) {
+        existing.messages = messages;
+        existing.updatedAt = Date.now();
+        if (title) {
+          existing.title = title;
+        }
+        storage.saveConversation(existing);
+      }
+    }
+  }, [currentConversationId, messages]);
 
   const updateLastAssistant = useCallback((updater: (msg: Message) => Message) => {
     setMessages((prev) => {
@@ -54,15 +135,55 @@ export function useSSEChat() {
         role: "assistant",
         content: "",
         extractedTexts: [],
+        modalityStatuses: files.map((f) => ({
+          file: f.name,
+          file_type: inferModalityType(f),
+          status: "pending",
+        })),
         planSteps: [],
         toolSteps: [],
         isStreaming: true,
       };
       setMessages((prev) => [...prev, userMsg, assistantMsg]);
 
+      // Generate title from first user message if this is a new conversation
+      if (!currentConversationId && messages.length === 0) {
+        const title = storage.generateTitle(query);
+        setTimeout(() => saveConversation(title), 100);
+      }
+
       try {
         await sendMessage(query, files, sessionId.current, (event: SSEEvent) => {
-          if (event.type === "extracted") {
+          if (event.type === "modality_progress") {
+            updateLastAssistant((m) => {
+              const existing = m.modalityStatuses ?? [];
+              const idx = existing.findIndex((item) => item.file === event.file);
+              const nextItem: ModalityStatus = {
+                file: event.file,
+                file_type: (event.file_type as ModalityStatus["file_type"]) || "text",
+                status: event.status,
+                duration_ms: event.duration_ms,
+                error: event.error,
+              };
+              const updated = idx >= 0
+                ? existing.map((item, i) => (i === idx ? nextItem : item))
+                : [...existing, nextItem];
+              return { ...m, modalityStatuses: updated };
+            });
+          } else if (event.type === "fusion_status") {
+            updateLastAssistant((m) => ({
+              ...m,
+              fusionStatus: {
+                status: event.status,
+                modalities: event.modalities,
+                source_count: event.source_count,
+                correlations_count: event.correlations_count,
+                contradictions_count: event.contradictions_count,
+                duration_ms: event.duration_ms,
+                error: event.error,
+              },
+            }));
+          } else if (event.type === "extracted") {
             updateLastAssistant((m) => ({
               ...m,
               extractedTexts: [...(m.extractedTexts ?? []), { file: event.file, text: event.text }],
@@ -75,6 +196,14 @@ export function useSSEChat() {
             }));
           } else if (event.type === "cost") {
             updateLastAssistant((m) => ({ ...m, cost: { tokens: event.tokens, estimate: event.estimate } }));
+          } else if (event.type === "usage" && event.exact) {
+            updateLastAssistant((m) => ({
+              ...m,
+              cost: {
+                tokens: event.total_tokens,
+                estimate: `${event.tokens_input} in / ${event.tokens_output} out (${event.llm_calls} LLM call${event.llm_calls === 1 ? "" : "s"})`,
+              },
+            }));
           } else if (event.type === "tool_start") {
             updateLastAssistant((m) => ({
               ...m,
@@ -109,6 +238,8 @@ export function useSSEChat() {
           } else if (event.type === "done") {
             updateLastAssistant((m) => ({ ...m, isStreaming: false }));
             setIsLoading(false);
+            // Save conversation after response is complete
+            saveConversation();
           }
         });
       } catch (err: unknown) {
@@ -118,10 +249,53 @@ export function useSSEChat() {
           isStreaming: false,
         }));
         setIsLoading(false);
+        saveConversation();
       }
     },
-    [isLoading, updateLastAssistant]
+    [isLoading, updateLastAssistant, currentConversationId, messages.length, saveConversation]
   );
 
-  return { messages, isLoading, submit, sessionId: sessionId.current };
+  // Start a new conversation
+  const startNewChat = useCallback(() => {
+    setMessages([]);
+    setCurrentConversationId(null);
+    storage.clearCurrentConversationId();
+  }, []);
+
+  // Load a specific conversation
+  const loadConversation = useCallback((id: string) => {
+    const conversation = storage.getConversation(id);
+    if (conversation) {
+      setMessages(conversation.messages);
+      setCurrentConversationId(id);
+      storage.setCurrentConversationId(id);
+    }
+  }, []);
+
+  // Rename current conversation
+  const renameConversation = useCallback((newTitle: string) => {
+    if (currentConversationId) {
+      storage.renameConversation(currentConversationId, newTitle);
+    }
+  }, [currentConversationId]);
+
+  // Delete current conversation
+  const deleteConversation = useCallback((id: string) => {
+    storage.deleteConversation(id);
+    if (currentConversationId === id) {
+      startNewChat();
+    }
+  }, [currentConversationId, startNewChat]);
+
+  return { 
+    messages, 
+    isLoading, 
+    submit, 
+    sessionId: sessionId.current,
+    currentConversationId,
+    startNewChat,
+    loadConversation,
+    renameConversation,
+    deleteConversation
+  };
 }

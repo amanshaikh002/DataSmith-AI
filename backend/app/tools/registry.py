@@ -6,7 +6,7 @@ from typing import Any
 
 from .youtube import fetch_youtube_transcript
 from .fetcher import fetch_url
-from .tasks import summarize, analyze_sentiment, explain_code, answer_question, compare_content
+from .tasks import summarize, analyze_sentiment, explain_code, answer_question, compare_content, compare_multiple
 
 
 def run_tool(tool_name: str, state: dict) -> Any:
@@ -116,8 +116,15 @@ def run_tool(tool_name: str, state: dict) -> Any:
         return answer_question(query, context)
 
     elif tool_name == "compare_content":
+        file_types = state.get("file_types", {})
         files = list(extracted.items())
-        if len(files) >= 2:
+        if len(files) > 2:
+            sources = [
+                {"label": fn, "modality": file_types.get(fn, "text"), "text": txt}
+                for fn, txt in files
+            ]
+            return compare_multiple(sources)
+        elif len(files) == 2:
             return compare_content(files[0][1], files[1][1], files[0][0], files[1][0])
         elif len(files) == 1:
             return compare_content(files[0][1], query, files[0][0], "User query")

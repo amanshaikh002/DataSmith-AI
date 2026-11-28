@@ -36,10 +36,13 @@ export async function sendMessage(
 }
 
 export type SSEEvent =
-  | { type: "extracted"; file: string; text: string; duration_ms?: number }
+  | { type: "modality_progress"; file: string; file_type: string; status: "processing" | "done" | "error"; duration_ms?: number; error?: string }
+  | { type: "fusion_status"; status: "running" | "done" | "error"; modalities: string[]; source_count?: number; correlations_count?: number; contradictions_count?: number; duration_ms?: number; error?: string }
+  | { type: "extracted"; file: string; text: string; file_type?: string; duration_ms?: number }
   | { type: "followup"; question: string }
   | { type: "plan"; steps: string[] }
   | { type: "cost"; tokens: number; estimate: string }
+  | { type: "usage"; tokens_input: number; tokens_output: number; total_tokens: number; llm_calls: number; exact: boolean }
   | { type: "tool_start"; tool: string }
   | { type: "tool_done"; tool: string; result_preview: string; duration_ms: number }
   | { type: "stream_chunk"; content: string }

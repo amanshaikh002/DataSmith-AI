@@ -27,3 +27,10 @@ class AgentState(TypedDict):
     events: List[Dict[str, Any]]          # SSE events buffer
     # Audio transcription metadata per file: {filename: {language, duration_s, confidence, vad, segments, ...}}
     _audio_metadata: Dict[str, Any]
+    # Per-file modality processing status: {filename: {file_type, status, duration_ms, error, chars}}
+    modality_statuses: Dict[str, Any]
+    # Structured cross-modal fusion result when >= 2 sources/modalities are combined
+    fusion_context: Dict[str, Any]
+    # Telemetry tracking
+    request_id: str
+    stage_timings: Dict[str, Any]

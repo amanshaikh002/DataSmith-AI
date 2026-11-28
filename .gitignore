@@ -45,3 +45,8 @@ htmlcov/
 
 # Static build output (generated)
 static/
+
+# Telemetry SQLite database
+backend/data/
+*.db
+

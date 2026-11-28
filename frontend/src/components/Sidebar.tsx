@@ -1,66 +1,272 @@
-const ICONS = [
-  { svg: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} style={{width:20,height:20}}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>, label: "Edit" },
-  { svg: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} style={{width:20,height:20}}><circle cx="11" cy="11" r="8"/><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35"/></svg>, label: "Search" },
-  { svg: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} style={{width:20,height:20}}><path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0120 9.414V19a2 2 0 01-2 2z"/></svg>, label: "Docs" },
-  { svg: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} style={{width:20,height:20}}><path strokeLinecap="round" strokeLinejoin="round" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm10 0a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zm10 0a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>, label: "Apps" },
-];
+import { useState, useEffect } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { 
+  MessageSquarePlus, 
+  MessageSquare, 
+  LayoutDashboard, 
+  BarChart2,
+  Network, 
+  Settings, 
+  Menu,
+  ChevronLeft,
+  MoreVertical,
+  Pencil,
+  Trash2,
+  X
+} from "lucide-react";
+import { storage, Conversation } from "../utils/storage";
 
 export function Sidebar() {
+  const [expanded, setExpanded] = useState(true);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [showMenu, setShowMenu] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const navItems = [
+    { icon: <MessageSquare size={18} />, label: "Chat", path: "/" },
+    { icon: <LayoutDashboard size={18} />, label: "Dashboard", path: "/dashboard" },
+    { icon: <BarChart2 size={18} />, label: "Performance", path: "/performance" },
+    { icon: <Network size={18} />, label: "Architecture", path: "/architecture" },
+  ];
+
+  // Load conversations from localStorage
+  useEffect(() => {
+    const loadConversations = () => {
+      setConversations(storage.getConversations());
+    };
+    loadConversations();
+    
+    // Listen for storage changes from other tabs
+    const handleStorageChange = () => loadConversations();
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, []);
+
+  // Group conversations by date
+  const groupedConversations = () => {
+    const now = Date.now();
+    const today = now - (now % 86400000);
+    const yesterday = today - 86400000;
+    
+    const groups: { [key: string]: Conversation[] } = {
+      Today: [],
+      Yesterday: [],
+      Earlier: []
+    };
+
+    conversations.forEach(conv => {
+      if (conv.updatedAt >= today) {
+        groups.Today.push(conv);
+      } else if (conv.updatedAt >= yesterday) {
+        groups.Yesterday.push(conv);
+      } else {
+        groups.Earlier.push(conv);
+      }
+    });
+
+    return groups;
+  };
+
+  const handleNewChat = () => {
+    storage.clearCurrentConversationId();
+    navigate("/");
+  };
+
+  const handleDelete = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    storage.deleteConversation(id);
+    setConversations(storage.getConversations());
+    setShowMenu(null);
+  };
+
+  const handleRename = (e: React.MouseEvent, id: string, currentTitle: string) => {
+    e.stopPropagation();
+    setEditingId(id);
+    setEditTitle(currentTitle);
+    setShowMenu(null);
+  };
+
+  const handleSaveRename = (id: string) => {
+    if (editTitle.trim()) {
+      storage.renameConversation(id, editTitle.trim());
+      setConversations(storage.getConversations());
+    }
+    setEditingId(null);
+    setEditTitle("");
+  };
+
+  const handleLoadConversation = (id: string) => {
+    storage.setCurrentConversationId(id);
+    navigate(`/chat/${id}`);
+  };
+
+  const groups = groupedConversations();
+
   return (
-    <aside style={{
-      width: 56, flexShrink: 0, display: "flex", flexDirection: "column",
-      alignItems: "center", padding: "16px 0", background: "#0d0d0d",
-      borderRight: "1px solid #1f1f1f", gap: 4,
-    }}>
-      {/* Gemini-style multi-color star logo */}
-      <div style={{ width: 32, height: 32, marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <svg viewBox="0 0 24 24" style={{ width: 26, height: 26 }}>
-          <defs>
-            <linearGradient id="starGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#4285f4"/>
-              <stop offset="33%" stopColor="#9b59b6"/>
-              <stop offset="66%" stopColor="#e91e8c"/>
-              <stop offset="100%" stopColor="#f4b400"/>
-            </linearGradient>
-          </defs>
-          <path fill="url(#starGrad)" d="M12 2C12 2 13.5 8 18 9.5C13.5 11 12 17 12 17C12 17 10.5 11 6 9.5C10.5 8 12 2 12 2Z"/>
-          <path fill="url(#starGrad)" d="M5 5C5 5 5.8 8 8 8.8C5.8 9.6 5 12.5 5 12.5C5 12.5 4.2 9.6 2 8.8C4.2 8 5 5 5 5Z" opacity="0.7"/>
-        </svg>
-      </div>
-
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
-        {ICONS.map((item) => (
-          <button key={item.label} title={item.label} style={{
-            width: 40, height: 40, borderRadius: 20, border: "none",
-            background: "transparent", color: "#666", cursor: "pointer",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            transition: "all 0.15s",
-          }}
-          onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = "#1e1e1e"; (e.currentTarget as HTMLButtonElement).style.color = "#ccc"; }}
-          onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = "transparent"; (e.currentTarget as HTMLButtonElement).style.color = "#666"; }}>
-            {item.svg}
-          </button>
-        ))}
-      </div>
-
-      {/* Bottom: settings + avatar */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "center" }}>
-        <button style={{
-          width: 40, height: 40, borderRadius: 20, border: "none",
-          background: "transparent", color: "#666", cursor: "pointer",
-          display: "flex", alignItems: "center", justifyContent: "center",
-        }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} style={{width:20,height:20}}>
-            <circle cx="12" cy="12" r="3"/>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/>
-          </svg>
+    <aside 
+      className={`relative flex flex-col h-full bg-[#0a0b10] border-r border-infera-border transition-all duration-300 ease-in-out ${expanded ? 'w-[260px]' : 'w-[70px]'}`}
+    >
+      {/* Header / Logo */}
+      <div className="h-14 flex items-center px-4 border-b border-infera-border shrink-0">
+        <button 
+          onClick={() => setExpanded(!expanded)} 
+          className="text-infera-textSecondary hover:text-infera-textPrimary transition-colors mr-3 focus:outline-none"
+        >
+          {expanded ? <ChevronLeft size={20} /> : <Menu size={20} />}
         </button>
-        <div style={{
-          width: 32, height: 32, borderRadius: "50%",
-          background: "linear-gradient(135deg,#4285f4,#9b59b6)",
-          display: "flex", alignItems: "center", justifyContent: "center",
-          color: "#fff", fontSize: 13, fontWeight: 600,
-        }}>O</div>
+        
+        {expanded && (
+          <div className="flex items-center gap-2 overflow-hidden fade-in">
+            <div className="w-6 h-6 flex items-center justify-center bg-gradient-to-tr from-infera-accent1 to-infera-accent3 rounded text-white font-bold text-xs shrink-0">
+              I
+            </div>
+            <span className="font-semibold text-[15px] tracking-wide">INFERA AI</span>
+          </div>
+        )}
+      </div>
+
+      <div className="flex-1 overflow-y-auto py-4 flex flex-col gap-1 px-3 custom-scrollbar">
+        {/* New Chat Button */}
+        <button 
+          onClick={handleNewChat}
+          className={`flex items-center gap-3 p-2.5 rounded-lg mb-4 transition-colors ${
+            expanded ? 'bg-infera-card border border-infera-border hover:bg-infera-cardHover text-infera-textPrimary' 
+                     : 'justify-center text-infera-textPrimary hover:bg-infera-card'
+          }`}
+          title="New Chat"
+        >
+          <MessageSquarePlus size={18} className="shrink-0 text-infera-accent2" />
+          {expanded && <span className="text-[14px] font-medium whitespace-nowrap">New Chat</span>}
+        </button>
+
+        {/* Navigation Links */}
+        <div className="flex flex-col gap-1 mb-6">
+          {expanded && (
+            <span className="text-[11px] font-semibold text-infera-textSecondary tracking-wider uppercase mb-2 px-2 mt-2">
+              Workspace
+            </span>
+          )}
+          {navItems.map((item) => {
+            const isActive = location.pathname === item.path;
+            return (
+              <Link
+                key={item.path}
+                to={item.path}
+                className={`flex items-center gap-3 p-2.5 rounded-lg transition-colors ${
+                  isActive 
+                    ? 'bg-infera-accent1/10 text-infera-accent2 font-medium' 
+                    : 'text-infera-textSecondary hover:text-infera-textPrimary hover:bg-infera-card'
+                } ${!expanded && 'justify-center'}`}
+                title={item.label}
+              >
+                <div className="shrink-0">{item.icon}</div>
+                {expanded && <span className="text-[14px] whitespace-nowrap">{item.label}</span>}
+              </Link>
+            );
+          })}
+        </div>
+
+        {/* Recent Chats (Only if expanded) */}
+        {expanded && (
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-semibold text-infera-textSecondary tracking-wider uppercase mb-2 px-2">
+              Recent Chats
+            </span>
+            
+            {Object.entries(groups).map(([groupName, convs]) => 
+              convs.length > 0 && (
+                <div key={groupName} className="mb-3">
+                  <span className="text-[11px] font-medium text-infera-textSecondary/70 px-2 mb-1 block">
+                    {groupName}
+                  </span>
+                  {convs.map((conv) => (
+                    <div
+                      key={conv.id}
+                      className="relative group"
+                      onMouseEnter={() => setShowMenu(conv.id)}
+                      onMouseLeave={() => setShowMenu(null)}
+                    >
+                      {editingId === conv.id ? (
+                        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-infera-card border border-infera-accent1/50">
+                          <input
+                            type="text"
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveRename(conv.id);
+                              if (e.key === 'Escape') {
+                                setEditingId(null);
+                                setEditTitle("");
+                              }
+                            }}
+                            className="flex-1 bg-transparent text-[13px] text-infera-textPrimary outline-none"
+                            autoFocus
+                          />
+                          <button
+                            onClick={() => handleSaveRename(conv.id)}
+                            className="p-1 text-infera-accent2 hover:text-infera-accent3"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => handleLoadConversation(conv.id)}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] transition-colors ${
+                            location.pathname === `/chat/${conv.id}`
+                              ? 'bg-infera-accent1/10 text-infera-accent2'
+                              : 'text-infera-textSecondary hover:text-infera-textPrimary hover:bg-infera-card'
+                          }`}
+                        >
+                          <span className="truncate">{conv.title}</span>
+                          {showMenu === conv.id && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={(e) => handleRename(e, conv.id, conv.title)}
+                                className="p-1 text-infera-textSecondary hover:text-infera-textPrimary"
+                              >
+                                <Pencil size={12} />
+                              </button>
+                              <button
+                                onClick={(e) => handleDelete(e, conv.id)}
+                                className="p-1 text-infera-textSecondary hover:text-red-400"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
+            
+            {conversations.length === 0 && (
+              <div className="text-[13px] text-infera-textSecondary/70 italic px-3 py-2">
+                No recent conversations
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Settings */}
+      <div className="p-3 border-t border-infera-border shrink-0">
+        <Link
+          to="/settings"
+          className={`flex items-center gap-3 p-2.5 rounded-lg transition-colors text-infera-textSecondary hover:text-infera-textPrimary hover:bg-infera-card ${
+            location.pathname === '/settings' ? 'bg-infera-accent1/10 text-infera-accent2' : ''
+          } ${!expanded && 'justify-center'}`}
+          title="Settings"
+        >
+          <Settings size={18} className="shrink-0" />
+          {expanded && <span className="text-[14px] whitespace-nowrap">Settings</span>}
+        </Link>
       </div>
     </aside>
   );

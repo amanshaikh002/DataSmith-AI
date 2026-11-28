@@ -45,7 +45,20 @@ def _get_whisper_model():
 
 def ocr_image(file_bytes: bytes) -> str:
     """Extract text from an image using Tesseract OCR (lightweight, ~50MB)."""
+    import shutil
     import pytesseract
+
+    if not shutil.which("tesseract"):
+        for candidate in (
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Tesseract-OCR", "tesseract.exe"),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Tesseract-OCR", "tesseract.exe"),
+        ):
+            if candidate and os.path.exists(candidate):
+                pytesseract.pytesseract.tesseract_cmd = candidate
+                break
+
     img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
     return pytesseract.image_to_string(img).strip()
 

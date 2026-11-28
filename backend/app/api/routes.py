@@ -3,12 +3,15 @@ import time
 import uuid
 from typing import List, Optional
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 
 from ..agent.graph import agent_graph
 from ..agent.state import AgentState
 from ..config import settings
+from ..llm_client import get_request_usage_tracker, start_request_usage_tracker
+from ..models.performance_schemas import PerformanceResponse
+from ..telemetry import get_performance_metrics, record_request
 
 router = APIRouter()
 
@@ -19,11 +22,11 @@ MAX_BYTES = settings.max_file_size_mb * 1024 * 1024
 
 
 def _classify_file(content_type: str, filename: str) -> str:
-    if content_type in ALLOWED_IMAGE_TYPES or filename.lower().endswith((".jpg", ".jpeg", ".png")):
+    if content_type in ALLOWED_IMAGE_TYPES or filename.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")):
         return "image"
     if content_type in ALLOWED_PDF_TYPES or filename.lower().endswith(".pdf"):
         return "pdf"
-    if content_type in ALLOWED_AUDIO_TYPES or filename.lower().endswith((".mp3", ".wav", ".m4a", ".ogg", ".flac")):
+    if content_type in ALLOWED_AUDIO_TYPES or filename.lower().endswith((".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm")):
         return "audio"
     return "text"
 
@@ -72,6 +75,10 @@ async def chat(
         "ambiguity_type": "CLEAR",
         "intent_confidence": 0.8,
         "_audio_metadata": {},
+        "modality_statuses": {},
+        "fusion_context": {},
+        "request_id": run_id,
+        "stage_timings": {},
         "final_response": "",
         "tokens_input": 0,
         "tokens_output": 0,
@@ -86,16 +93,108 @@ async def chat(
         after each node, so even if a later node crashes, earlier events (like
         'extracted') are still sent to the client.
         """
+        start_request_usage_tracker()
+        t_req_start = time.time()
         emitted_count = 0
+        last_state: dict = initial_state
+        stream_error_category: Optional[str] = None
         try:
             for step in agent_graph.stream(initial_state, stream_mode="values"):
+                last_state = step
                 all_events = step.get("events", [])
                 for event in all_events[emitted_count:]:
                     yield f"data: {json.dumps(event)}\n\n"
                 emitted_count = len(all_events)
         except Exception as exc:
+            stream_error_category = "rate_limit" if "429" in str(exc) else "stream_error"
             error_event = {"type": "error", "message": str(exc), "recoverable": False}
             yield f"data: {json.dumps(error_event)}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        finally:
+            try:
+                total_ms = round((time.time() - t_req_start) * 1000, 2)
+                statuses = last_state.get("modality_statuses") or {}
+                modalities_used = sorted(set(file_types.values())) if file_types else ["text"]
+                if query.strip() and file_types and "text" not in modalities_used:
+                    modalities_used = ["text"] + modalities_used
+
+                succeeded_mods = sorted({
+                    st.get("file_type", "text")
+                    for st in statuses.values()
+                    if st.get("status") == "done"
+                })
+                failed_mods = sorted({
+                    st.get("file_type", "text")
+                    for st in statuses.values()
+                    if st.get("status") == "error"
+                })
+                if query.strip() and not stream_error_category and "text" not in succeeded_mods:
+                    succeeded_mods = ["text"] + succeeded_mods
+
+                if stream_error_category:
+                    completion_status = "failed"
+                elif failed_mods and succeeded_mods:
+                    completion_status = "partial"
+                elif failed_mods and not succeeded_mods:
+                    completion_status = "failed"
+                else:
+                    completion_status = "success"
+
+                fusion_ctx = last_state.get("fusion_context") or {}
+                if last_state.get("needs_clarification"):
+                    workflow_type = "clarification"
+                elif fusion_ctx.get("performed"):
+                    workflow_type = "multimodal_fusion"
+                elif file_types:
+                    workflow_type = "single_modality"
+                else:
+                    workflow_type = "text_only"
+
+                tracker = get_request_usage_tracker()
+                has_exact = tracker is not None and tracker.exact
+                timings = last_state.get("stage_timings") or {}
+                rate_limit_errs = int(timings.get("_rate_limit_errors", 0))
+                if stream_error_category == "rate_limit":
+                    rate_limit_errs = max(rate_limit_errs, 1)
+
+                record_request(
+                    request_id=run_id,
+                    completion_status=completion_status,
+                    total_duration_ms=total_ms,
+                    stage_timings=timings,
+                    modalities_used=modalities_used,
+                    successfully_processed_modalities=succeeded_mods,
+                    failed_modalities=failed_mods,
+                    workflow_type=workflow_type,
+                    uploaded_file_count=len(raw_files),
+                    llm_provider=settings.active_provider,
+                    llm_model=settings.active_model,
+                    input_tokens=tracker.tokens_input if has_exact else None,
+                    output_tokens=tracker.tokens_output if has_exact else None,
+                    total_tokens=tracker.total_tokens if has_exact else None,
+                    llm_calls=tracker.llm_calls if tracker is not None else 0,
+                    rate_limit_errors=rate_limit_errs,
+                    error_category=stream_error_category,
+                )
+            except Exception:
+                pass  # Telemetry must never interrupt chat
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
+
+
+@router.get("/performance", response_model=PerformanceResponse)
+async def performance(
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    period: Optional[str] = Query(default="7d"),
+    limit: int = Query(default=25, ge=1, le=200),
+):
+    try:
+        return get_performance_metrics(
+            start_date=start_date,
+            end_date=end_date,
+            period=period,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -2,36 +2,18 @@
 LLM-backed task tools: summarize, sentiment, explain_code, answer_question, compare_content.
 All use Gemini 1.5 Flash.
 """
-from langchain_groq import ChatGroq
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..config import settings
+from ..llm_client import build_llm as _build_llm, invoke_llm, is_rate_limit_error
 
 
-def _build_llm():
-    if settings.use_gemini:
-        from langchain_google_genai import ChatGoogleGenerativeAI
-        return ChatGoogleGenerativeAI(
-            model=settings.gemini_model,
-            google_api_key=settings.gemini_api_key,
-            temperature=0.2,
-        )
-    return ChatGroq(
-        model=settings.groq_model,
-        groq_api_key=settings.groq_api_key,
-        temperature=0.2,
+def _call(system: str, user: str, max_tokens: int | None = None, stage: str = "task") -> str:
+    response = invoke_llm(
+        [SystemMessage(content=system), HumanMessage(content=user)],
+        max_tokens=max_tokens or settings.llm_task_max_tokens,
+        stage=stage,
     )
-
-_llm = None
-
-def _get_llm():
-    global _llm
-    if _llm is None:
-        _llm = _build_llm()
-    return _llm
-
-def _call(system: str, user: str) -> str:
-    response = _get_llm().invoke([SystemMessage(content=system), HumanMessage(content=user)])
     return response.content.strip()
 
 
@@ -44,7 +26,7 @@ def summarize(text: str) -> dict:
 }
 Return ONLY valid JSON."""
     import json, re
-    raw = _call(system, text[:6000])
+    raw = _call(system, text[:6000], stage="summarize")
     try:
         return json.loads(raw)
     except Exception:
@@ -61,7 +43,7 @@ def analyze_sentiment(text: str) -> dict:
 }
 Return ONLY valid JSON."""
     import json, re
-    raw = _call(system, text[:4000])
+    raw = _call(system, text[:4000], stage="analyze_sentiment")
     try:
         return json.loads(raw)
     except Exception:
@@ -80,7 +62,7 @@ def explain_code(code: str) -> dict:
 }
 Return ONLY valid JSON."""
     import json, re
-    raw = _call(system, code[:5000])
+    raw = _call(system, code[:5000], stage="explain_code")
     try:
         return json.loads(raw)
     except Exception:
@@ -99,7 +81,7 @@ def answer_question(question: str, context: str) -> dict:
         prompt = f"Context (extracted from uploaded file):\n{context}\n\nUser question: {question}\n\nAnswer:"
     else:
         prompt = question
-    answer = _call(system, prompt)
+    answer = _call(system, prompt, stage="answer_question")
     return {"answer": answer}
 
 
@@ -120,3 +102,126 @@ Return ONLY valid JSON."""
     except Exception:
         match = re.search(r"\{.*\}", raw, re.DOTALL)
         return json.loads(match.group(0)) if match else {"same_topic": False, "common_themes": [], "differences": [], "analysis": raw}
+
+
+def compare_multiple(sources: list[dict]) -> dict:
+    """Compare 2 or more attributed sources ({label, modality, text}) and return structured comparison."""
+    import json, re
+    if len(sources) == 2:
+        return compare_content(
+            sources[0].get("text", ""),
+            sources[1].get("text", ""),
+            f"{sources[0].get('label', 'Source A')} ({sources[0].get('modality', 'text')})",
+            f"{sources[1].get('label', 'Source B')} ({sources[1].get('modality', 'text')})",
+        )
+
+    system = """Compare all provided sources across modalities and return JSON:
+{
+  "same_topic": true/false,
+  "common_themes": ["theme1", "theme2"],
+  "differences": ["diff1", "diff2"],
+  "contradictions": ["contradiction1"],
+  "analysis": "3-4 sentence comparative analysis referencing specific sources"
+}
+Return ONLY valid JSON."""
+    per_source_limit = max(1000, 6000 // max(len(sources), 1))
+    formatted = "\n\n".join(
+        f"[{s.get('label', 'Source')} | {s.get('modality', 'text')}]:\n{s.get('text', '')[:per_source_limit]}"
+        for s in sources
+    )
+    raw = _call(system, formatted)
+    try:
+        return json.loads(raw)
+    except Exception:
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        return json.loads(match.group(0)) if match else {
+            "same_topic": False,
+            "common_themes": [],
+            "differences": [],
+            "contradictions": [],
+            "analysis": raw,
+        }
+
+
+def fuse_modalities(
+    sources: list[dict],
+    user_query: str,
+    rag_context: str = "",
+    failed_sources: list[dict] | None = None,
+) -> dict:
+    """
+    Perform cross-modal information fusion across multiple extracted sources.
+    Identifies source-attributed findings, cross-modal correlations, and contradictions.
+    """
+    import json, re
+
+    system = """You are a Cross-Modal Information Fusion engine.
+Given extracted content from multiple inputs/modalities (PDF, Image OCR, Audio Transcript, Text, URL) and a user query:
+1. Extract the most relevant facts from each source, preserving exact source attribution.
+2. Identify CORRELATIONS — where findings from different modalities support, explain, or connect to each other.
+3. Identify CONTRADICTIONS or discrepancies between modalities (if any; otherwise return []).
+4. Produce a concise synthesis_brief that integrates all modalities to answer the user's request.
+
+Return ONLY valid JSON with this exact schema:
+{
+  "attributed_findings": [
+    {"source": "<filename>", "modality": "<pdf|image|audio|text|url>", "key_points": ["point 1", "point 2"]}
+  ],
+  "correlations": ["correlation connecting source A and source B"],
+  "contradictions": ["discrepancy between sources, if any"],
+  "synthesis_brief": "Unified cross-modal summary combining all valid sources"
+}"""
+
+    per_source_limit = max(800, 4500 // max(len(sources), 1))
+    source_blocks = []
+    for s in sources:
+        meta_note = ""
+        if s.get("modality") == "audio" and s.get("metadata"):
+            m = s["metadata"]
+            meta_note = f" (duration={m.get('duration_s', '?')}s, lang={m.get('language', '?')}, conf={int(m.get('confidence', 0)*100)}%)"
+        source_blocks.append(
+            f"### Source: {s.get('file')} [modality: {s.get('modality')}]{meta_note}\n"
+            f"{s.get('text', '')[:per_source_limit]}"
+        )
+
+    user_parts = [f"User query: {user_query or '(general analysis)'}", "\n".join(source_blocks)]
+    if rag_context:
+        user_parts.append(f"### Top Retrieved RAG Chunks\n{rag_context[:1500]}")
+    if failed_sources:
+        failed_desc = ", ".join(f"{f['file']} ({f.get('file_type', '?')}): {f.get('error', 'failed')}" for f in failed_sources)
+        user_parts.append(f"### Failed Modalities (do not fabricate data for these)\n{failed_desc}")
+
+    raw = _call(system, "\n\n".join(user_parts), stage="fuse_modalities")
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+            except Exception:
+                parsed = None
+        else:
+            parsed = None
+
+    if not isinstance(parsed, dict):
+        parsed = {
+            "attributed_findings": [
+                {"source": s.get("file", "unknown"), "modality": s.get("modality", "text"), "key_points": [s.get("text", "")[:240]]}
+                for s in sources
+            ],
+            "correlations": [],
+            "contradictions": [],
+            "synthesis_brief": raw,
+        }
+
+    return {
+        "performed": True,
+        "modalities": sorted({s.get("modality", "text") for s in sources}),
+        "sources": [s.get("file") for s in sources],
+        "attributed_findings": parsed.get("attributed_findings", []),
+        "correlations": parsed.get("correlations", []),
+        "contradictions": parsed.get("contradictions", []),
+        "synthesis_brief": parsed.get("synthesis_brief", ""),
+        "failed_sources": failed_sources or [],
+    }
