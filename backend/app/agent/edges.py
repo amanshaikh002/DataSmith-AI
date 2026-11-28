@@ -64,3 +64,17 @@ def route_after_clarification_check(state: AgentState) -> str:
 def route_after_rag(state: AgentState) -> str:
     """Always proceed to tool execution after RAG retrieve."""
     return "execute_tools"
+
+
+def route_after_intent(state: AgentState) -> str:
+    """
+    Route after intent/plan validation.
+    If task decomposition should be used, go to task execution.
+    Otherwise, use direct execution path (RAG → execute_tools).
+    """
+    should_decompose = state.get("should_use_task_decomposition", False)
+    
+    if should_decompose:
+        return "task_execution"
+    else:
+        return "direct_execution"

@@ -34,3 +34,8 @@ class AgentState(TypedDict):
     # Telemetry tracking
     request_id: str
     stage_timings: Dict[str, Any]
+    
+    # Phase 2 — Task decomposition
+    task_plan: Optional[Any]               # TaskPlan object (serialized dict for LangGraph compatibility)
+    should_use_task_decomposition: bool    # Whether to use task-based execution
+    task_execution_results: Dict[str, Any] # {task_id: result}

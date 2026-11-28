@@ -84,14 +84,20 @@ async def chat(
         "tokens_output": 0,
         "session_id": session_id,
         "events": [],
+        # Phase 2 — Task decomposition
+        "task_plan": None,
+        "should_use_task_decomposition": False,
+        "task_execution_results": {},
     }
 
     async def event_stream():
         """
         Stream SSE events progressively as each LangGraph node completes.
-        Using graph.stream(stream_mode='values') yields the full accumulated state
+        Using graph.astream(stream_mode='values') yields the full accumulated state
         after each node, so even if a later node crashes, earlier events (like
         'extracted') are still sent to the client.
+        
+        ASYNC iteration with astream() — compatible with async task nodes and FastAPI.
         """
         start_request_usage_tracker()
         t_req_start = time.time()
@@ -99,7 +105,8 @@ async def chat(
         last_state: dict = initial_state
         stream_error_category: Optional[str] = None
         try:
-            for step in agent_graph.stream(initial_state, stream_mode="values"):
+            # Use astream() for proper async iteration with async task nodes
+            async for step in agent_graph.astream(initial_state, stream_mode="values"):
                 last_state = step
                 all_events = step.get("events", [])
                 for event in all_events[emitted_count:]:

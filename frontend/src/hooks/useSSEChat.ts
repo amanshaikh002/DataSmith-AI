@@ -28,6 +28,30 @@ export type FusionStatus = {
   error?: string;
 };
 
+export type Task = {
+  task_id: string;
+  task_name: string;
+  description: string;
+  task_type: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped" | string;
+  tool: string;
+  duration_ms?: number;
+  error?: string;
+  result_summary?: string;
+  dependencies?: string[];
+};
+
+export type TaskPlan = {
+  plan_id: string;
+  total_tasks: number;
+  completed_tasks: number;
+  failed_tasks: number;
+  skipped_tasks: number;
+  overall_status: string;
+  total_duration_ms?: number;
+  tasks?: Task[];
+};
+
 export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -39,6 +63,7 @@ export type Message = {
   fusionStatus?: FusionStatus;
   planSteps?: string[];
   toolSteps?: ToolStep[];
+  taskPlan?: TaskPlan;         // Phase 2: Task execution plan
   cost?: { tokens: number; estimate: string };
   isStreaming?: boolean;
   isFollowup?: boolean;
@@ -220,6 +245,99 @@ export function useSSEChat(conversationId?: string) {
                   : s
               ),
             }));
+          } else if (event.type === "plan_created") {
+            // Phase 2: Task decomposition
+            updateLastAssistant((m) => ({
+              ...m,
+              taskPlan: {
+                plan_id: event.plan_id,
+                total_tasks: event.total_tasks,
+                completed_tasks: 0,
+                failed_tasks: 0,
+                skipped_tasks: 0,
+                overall_status: "in_progress",
+                tasks: event.tasks || [],
+              },
+            }));
+          } else if (event.type === "task_started") {
+            updateLastAssistant((m) => {
+              if (!m.taskPlan) return m;
+              return {
+                ...m,
+                taskPlan: {
+                  ...m.taskPlan,
+                  tasks: (m.taskPlan.tasks || []).map((t) =>
+                    t.task_id === event.task_id ? { ...t, status: "running" } : t
+                  ),
+                },
+              };
+            });
+          } else if (event.type === "task_completed") {
+            updateLastAssistant((m) => {
+              if (!m.taskPlan) return m;
+              const updatedTasks = (m.taskPlan.tasks || []).map((t) =>
+                t.task_id === event.task_id
+                  ? { ...t, status: "completed", duration_ms: event.duration_ms }
+                  : t
+              );
+              return {
+                ...m,
+                taskPlan: {
+                  ...m.taskPlan,
+                  tasks: updatedTasks,
+                  completed_tasks: m.taskPlan.completed_tasks + 1,
+                },
+              };
+            });
+          } else if (event.type === "task_failed") {
+            updateLastAssistant((m) => {
+              if (!m.taskPlan) return m;
+              const updatedTasks = (m.taskPlan.tasks || []).map((t) =>
+                t.task_id === event.task_id
+                  ? { ...t, status: "failed", error: event.error_category }
+                  : t
+              );
+              return {
+                ...m,
+                taskPlan: {
+                  ...m.taskPlan,
+                  tasks: updatedTasks,
+                  failed_tasks: m.taskPlan.failed_tasks + 1,
+                },
+              };
+            });
+          } else if (event.type === "task_skipped") {
+            updateLastAssistant((m) => {
+              if (!m.taskPlan) return m;
+              const updatedTasks = (m.taskPlan.tasks || []).map((t) =>
+                t.task_id === event.task_id
+                  ? { ...t, status: "skipped", error: event.reason }
+                  : t
+              );
+              return {
+                ...m,
+                taskPlan: {
+                  ...m.taskPlan,
+                  tasks: updatedTasks,
+                  skipped_tasks: m.taskPlan.skipped_tasks + 1,
+                },
+              };
+            });
+          } else if (event.type === "plan_completed") {
+            updateLastAssistant((m) => {
+              if (!m.taskPlan) return m;
+              return {
+                ...m,
+                taskPlan: {
+                  ...m.taskPlan,
+                  completed_tasks: event.completed_tasks,
+                  failed_tasks: event.failed_tasks,
+                  skipped_tasks: event.skipped_tasks,
+                  total_duration_ms: event.total_duration_ms,
+                  overall_status: event.overall_status,
+                },
+              };
+            });
           } else if (event.type === "stream_chunk") {
             updateLastAssistant((m) => ({
               ...m,
