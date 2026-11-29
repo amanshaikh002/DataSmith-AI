@@ -2,6 +2,7 @@ import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Message as MsgType, ToolStep } from "../hooks/useSSEChat";
 import { MultimodalProgress } from "./MultimodalProgress";
+import { TaskPlanTrace } from "./TaskPlanTrace";
 import { FileText, Image as ImageIcon, Music, Paperclip, ChevronDown, ChevronRight, Copy, RefreshCcw, ThumbsUp, ThumbsDown, AlertTriangle, CheckCircle2, Loader2, PlayCircle } from "lucide-react";
 
 /* ── helpers ──────────────────────────────────────────────── */
@@ -256,6 +257,11 @@ export function MessageBubble({ msg }: { msg: MsgType }) {
         {/* ── Extracted text ── */}
         {msg.extractedTexts && msg.extractedTexts.length > 0 && (
           <ExtractedCard entries={msg.extractedTexts} />
+        )}
+
+        {/* ── Task Plan Execution (Phase 2) ── */}
+        {msg.taskPlan && (
+          <TaskPlanTrace taskPlan={msg.taskPlan} isStreaming={msg.isStreaming} />
         )}
 
         {/* ── Tool chain / plan trace ── */}

@@ -56,6 +56,7 @@ export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  timestamp?: number;  // When message was created
   chunks?: string[];          // raw SSE chunks for stream animation
   files?: string[];
   extractedTexts?: { file: string; text: string }[];
@@ -82,57 +83,78 @@ export function useSSEChat(conversationId?: string) {
   const [isLoading, setIsLoading] = useState(false);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(conversationId || null);
   const sessionId = useRef(uuidv4());
+  const hasInitialized = useRef(false);  // Prevent double-load on mount
+  const previousConversationId = useRef<string | null | undefined>(null);  // Track if conversation changed
 
-  // Load conversation on mount if ID provided
+  // Load conversation on mount or when conversationId changes
   useEffect(() => {
+    // If the conversation ID changed from previous, we need to reload
+    if (previousConversationId.current !== conversationId) {
+      previousConversationId.current = conversationId;
+      hasInitialized.current = false;
+    }
+
+    if (hasInitialized.current && !conversationId) {
+      // User clicked "New Chat" - already initialized, don't reload
+      return;
+    }
+
+    hasInitialized.current = true;
+
     if (conversationId) {
+      // Explicit conversation ID from URL - load it
       const conversation = storage.getConversation(conversationId);
       if (conversation) {
         setMessages(conversation.messages);
         setCurrentConversationId(conversationId);
         storage.setCurrentConversationId(conversationId);
+      } else {
+        // Conversation not found, start fresh
+        setMessages([]);
+        setCurrentConversationId(null);
+        storage.clearCurrentConversationId();
       }
     } else {
-      // Check if there's a current conversation in storage
+      // No conversation ID from URL - either new chat or restore last
       const currentId = storage.getCurrentConversationId();
-      if (currentId) {
+      if (currentId && storage.hasMessages(currentId)) {
+        // Restore last conversation
         const conversation = storage.getConversation(currentId);
         if (conversation) {
           setMessages(conversation.messages);
           setCurrentConversationId(currentId);
+        } else {
+          // Last conversation was deleted, start fresh
+          setMessages([]);
+          setCurrentConversationId(null);
+          storage.clearCurrentConversationId();
         }
+      } else {
+        // Start completely fresh
+        setMessages([]);
+        setCurrentConversationId(null);
+        storage.clearCurrentConversationId();
       }
     }
   }, [conversationId]);
 
-  // Save conversation to localStorage
-  const saveConversation = useCallback((title?: string) => {
-    if (!currentConversationId) {
-      // Create new conversation
-      const newId = uuidv4();
-      const newConversation: Conversation = {
-        id: newId,
-        title: title || "New Chat",
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        messages: messages
-      };
-      storage.saveConversation(newConversation);
-      setCurrentConversationId(newId);
-      storage.setCurrentConversationId(newId);
-    } else {
-      // Update existing conversation
+  // Save conversation to localStorage - immediate and atomic
+  const saveConversation = useCallback((title?: string, forceNew: boolean = false) => {
+    setMessages((currentMessages) => {
+      if (!currentConversationId) return currentMessages;
+      
       const existing = storage.getConversation(currentConversationId);
       if (existing) {
-        existing.messages = messages;
+        existing.messages = currentMessages;
         existing.updatedAt = Date.now();
         if (title) {
           existing.title = title;
         }
         storage.saveConversation(existing);
       }
-    }
-  }, [currentConversationId, messages]);
+      return currentMessages;
+    });
+  }, [currentConversationId]);
 
   const updateLastAssistant = useCallback((updater: (msg: Message) => Message) => {
     setMessages((prev) => {
@@ -146,19 +168,42 @@ export function useSSEChat(conversationId?: string) {
 
   const submit = useCallback(
     async (query: string, files: File[]) => {
-      if (isLoading) return;
+      if (isLoading || !query.trim()) return;
       setIsLoading(true);
+
+      // CRITICAL: Ensure conversation exists BEFORE adding messages
+      let conversationId = currentConversationId;
+      if (!conversationId) {
+        // Create conversation immediately
+        conversationId = uuidv4();
+        const title = storage.generateTitle(query);
+        const newConversation: Conversation = {
+          id: conversationId,
+          title,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          messages: [],
+          messageCount: 0,
+          version: 1,
+        };
+        storage.saveConversation(newConversation);
+        setCurrentConversationId(conversationId);
+        storage.setCurrentConversationId(conversationId);
+      }
 
       const userMsg: Message = {
         id: uuidv4(),
         role: "user",
         content: query,
+        timestamp: Date.now(),
         files: files.map((f) => f.name),
       };
+      
       const assistantMsg: Message = {
         id: uuidv4(),
         role: "assistant",
         content: "",
+        timestamp: Date.now(),
         extractedTexts: [],
         modalityStatuses: files.map((f) => ({
           file: f.name,
@@ -169,13 +214,9 @@ export function useSSEChat(conversationId?: string) {
         toolSteps: [],
         isStreaming: true,
       };
+      
+      // Add messages to state
       setMessages((prev) => [...prev, userMsg, assistantMsg]);
-
-      // Generate title from first user message if this is a new conversation
-      if (!currentConversationId && messages.length === 0) {
-        const title = storage.generateTitle(query);
-        setTimeout(() => saveConversation(title), 100);
-      }
 
       try {
         await sendMessage(query, files, sessionId.current, (event: SSEEvent) => {
@@ -356,8 +397,16 @@ export function useSSEChat(conversationId?: string) {
           } else if (event.type === "done") {
             updateLastAssistant((m) => ({ ...m, isStreaming: false }));
             setIsLoading(false);
-            // Save conversation after response is complete
-            saveConversation();
+            // Save conversation after response is complete - use the established ID
+            setMessages((msgs) => {
+              const conv = storage.getConversation(conversationId!);
+              if (conv) {
+                conv.messages = msgs;
+                conv.updatedAt = Date.now();
+                storage.saveConversation(conv);
+              }
+              return msgs;
+            });
           }
         });
       } catch (err: unknown) {
@@ -367,10 +416,19 @@ export function useSSEChat(conversationId?: string) {
           isStreaming: false,
         }));
         setIsLoading(false);
-        saveConversation();
+        // Save conversation even after error
+        setMessages((msgs) => {
+          const conv = storage.getConversation(conversationId!);
+          if (conv) {
+            conv.messages = msgs;
+            conv.updatedAt = Date.now();
+            storage.saveConversation(conv);
+          }
+          return msgs;
+        });
       }
     },
-    [isLoading, updateLastAssistant, currentConversationId, messages.length, saveConversation]
+    [isLoading, updateLastAssistant]
   );
 
   // Start a new conversation
@@ -378,6 +436,8 @@ export function useSSEChat(conversationId?: string) {
     setMessages([]);
     setCurrentConversationId(null);
     storage.clearCurrentConversationId();
+    hasInitialized.current = false;  // Reset so next mount loads fresh
+    previousConversationId.current = null;
   }, []);
 
   // Load a specific conversation
@@ -387,6 +447,8 @@ export function useSSEChat(conversationId?: string) {
       setMessages(conversation.messages);
       setCurrentConversationId(id);
       storage.setCurrentConversationId(id);
+      hasInitialized.current = true;  // Mark as initialized
+      previousConversationId.current = id;  // Track the loaded ID
     }
   }, []);
 

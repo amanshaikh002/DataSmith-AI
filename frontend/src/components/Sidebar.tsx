@@ -32,17 +32,25 @@ export function Sidebar() {
     { icon: <Network size={18} />, label: "Architecture", path: "/architecture" },
   ];
 
-  // Load conversations from localStorage
+  // Load conversations from localStorage and listen for updates
   useEffect(() => {
     const loadConversations = () => {
       setConversations(storage.getConversations());
     };
+    
     loadConversations();
     
     // Listen for storage changes from other tabs
     const handleStorageChange = () => loadConversations();
     window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
+    
+    // Check for updates every 2 seconds (less frequent to reduce redundancy)
+    const interval = setInterval(loadConversations, 2000);
+    
+    return () => {
+      window.removeEventListener('storage', handleStorageChange);
+      clearInterval(interval);
+    };
   }, []);
 
   // Group conversations by date
