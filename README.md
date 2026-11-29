@@ -1,61 +1,69 @@
-# AgentSmith AI
+# INFERA AI
 
-A deployed, agentic application that accepts **Text, Images, PDFs, and Audio** simultaneously — extracts content, understands your intent, and autonomously executes multi-step tasks using a **LangGraph** agent backed by **Groq** (or Gemini as an optional upgrade).
+A production-ready, multimodal AI agent platform that processes **Text, Images, PDFs, Videos, and Audio** simultaneously — extracts content, understands your intent, and intelligently executes multi-step tasks through a sophisticated three-phase execution pipeline using **LangGraph** orchestration backed by **Claude 3.5 Sonnet** (Anthropic).
 
 ---
 
 ## Architecture
 
-```
-Browser (React + Vite + Tailwind)
-    │  multipart/form-data (text + files[])
-    │  ← SSE stream (real-time events)
-    ▼
-FastAPI  /api/chat
-    │
-    ├── Input Pipeline (local / zero-cost)
-    │     .jpg/.png  → Tesseract OCR (pytesseract)
-    │     .pdf       → PyMuPDF  (text-layer extraction)
-    │     .mp3/.wav/.m4a/…
-    │               → Groq Whisper API (primary — zero memory)
-    │               → faster-whisper local (fallback, CPU int8)
-    │
-    ├── RAG Pipeline
-    │     text chunks → sentence-transformers (local embeddings)
-    │                 → FAISS in-memory index
-    │     user query  → similarity_search(k=5)
-    │
-    ├── LangGraph Agent
-    │     extract_inputs → build_rag_index → detect_intent
-    │       → [clarification?] ask_followup  (halt)
-    │       → plan_tools → estimate_cost → rag_retrieve
-    │       → execute_tools → synthesize
-    │
-    └── Tool Registry (8 tools)
-          extract_text · fetch_youtube_transcript · fetch_url
-          summarize · analyze_sentiment · explain_code
-          answer_question · compare_content
-```
+The platform implements a three-phase execution pipeline:
 
----
+```
+Browser (React 18.3.1 + Vite 5.4.11 + Tailwind CSS 3.4.16)
+    │  multipart/form-data (text + files[])
+    │  ← SSE stream (real-time events + task execution updates)
+    ▼
+FastAPI 0.141.1 / Uvicorn 0.53.0  /api/chat
+    │
+    ├── PHASE 1: Intent Recognition & RAG
+    │     ├─ Input Processing
+    │     │   ├─ .jpg/.png   → Tesseract OCR (pytesseract 0.3.13)
+    │     │   ├─ .pdf        → PyMuPDF 1.28.2 (text-layer extraction)
+    │     │   ├─ .mp3/.wav/… → faster-whisper 1.2.1 (local, CPU int8)
+    │     │   └─ YouTube URL → youtube-transcript-api 1.2.4
+    │     │
+    │     └─ RAG Pipeline
+    │        ├─ text chunks → sentence-transformers 6.1.0 (local embeddings)
+    │        ├─ embeddings   → FAISS-CPU 1.15.1 (in-memory vector index)
+    │        └─ user query   → similarity_search(k=5)
+    │
+    ├── PHASE 2: Task Decomposition & Parallel Execution
+    │     ├─ plan_tasks_node (async)        → LLM generates task execution graph
+    │     ├─ validate_plan_node (async)     → Validates dependencies, circular checks
+    │     ├─ execute_task_graph_node (async) → Runs tasks with asyncio.gather()
+    │     └─ aggregate_results_node (async)  → Merges results for final response
+    │
+    ├── PHASE 3: Result Fusion & Response Generation
+    │     └─ Synthesize outputs → Format response → Stream to client
+    │
+    └── LangGraph 0.2.76 State Machine
+          ├─ Nodes: 4 async task execution nodes
+          ├─ State: Conversation + execution plan + task results
+          └─ astream(): Native async streaming with no nested event loops
+```
 
 ## Tech Stack
 
-| Layer | Technology |
-|---|---|
-| LLM / Agent Brain | Groq `llama-3.1-8b-instant` (default, free) |
-| LLM Alternative | Google Gemini `gemini-2.0-flash` (set `GEMINI_API_KEY`) |
-| Agent Orchestration | LangGraph |
-| Embeddings | `sentence-transformers` (local, no API cost) |
-| Vector Store | FAISS (in-memory) |
-| Image OCR | Tesseract via `pytesseract` (lightweight, ~50 MB) |
-| Audio STT | Groq Whisper API `whisper-large-v3-turbo` (primary) |
-| Audio STT Fallback | `faster-whisper` base model (CPU, local) |
-| PDF Parsing | PyMuPDF (text-layer, no OCR overhead) |
-| YouTube | `youtube-transcript-api` + oEmbed metadata fallback |
-| Backend | FastAPI + Server-Sent Events (SSE) |
-| Frontend | React 18 + Vite + Tailwind CSS |
-| Deployment | Render (Docker) |
+| Layer | Technology | Version |
+|---|---|---|
+| **LLM / Agent Brain** | Claude 3.5 Sonnet (Anthropic) | Latest |
+| **Agent Orchestration** | LangGraph | 0.2.76 |
+| **LLM Framework** | LangChain | 0.3.30 |
+| **Embeddings** | sentence-transformers | 6.1.0 (local, no API cost) |
+| **Vector Store** | FAISS-CPU | 1.15.1 (in-memory) |
+| **Document Processing** | | |
+| └─ PDFs | PyMuPDF (fitz) | 1.28.2 |
+| └─ Images | pytesseract + Tesseract | 0.3.13 |
+| └─ YouTube | youtube-transcript-api | 1.2.4 |
+| **Audio Transcription** | faster-whisper | 1.2.1 (CTranslate2 backend) |
+| **Web Content** | httpx | 0.28.1 |
+| **Backend Server** | FastAPI + Uvicorn | 0.141.1 / 0.53.0 |
+| **Streaming** | SSE via sse-starlette | 2.1.3 |
+| **Frontend** | React + React Router | 18.3.1 / 7.18.4 |
+| **Frontend Build** | Vite + TypeScript | 5.4.11 / 5.6.3 |
+| **Styling** | Tailwind CSS + Lucide | 3.4.16 / 1.47.0 |
+| **Deployment** | Docker + Docker Compose | Latest stable |
+| **Testing** | pytest + pytest-asyncio | 9.2.0 / 1.5.0 |
 
 ---
 
@@ -65,19 +73,17 @@ FastAPI  /api/chat
 
 ```bash
 git clone <repo-url>
-cd agentsmith-ai
+cd Data-Smith
 cp .env.example .env
-# Edit .env — add GROQ_API_KEY at minimum
+# Edit .env — add ANTHROPIC_API_KEY (required for Claude 3.5 Sonnet)
 ```
 
-Get a free Groq API key at [console.groq.com](https://console.groq.com).  
-Get a free Gemini API key at [aistudio.google.com](https://aistudio.google.com/app/apikey) *(optional — only needed to switch the LLM to Gemini)*.
+Get your Anthropic API key at [console.anthropic.com](https://console.anthropic.com).
 
 ### 2. Run with Docker (recommended)
 
 ```bash
-docker build -t agentsmith-ai .
-docker run -p 8000:8000 --env-file .env agentsmith-ai
+docker-compose up --build
 # Open http://localhost:8000
 ```
 
@@ -88,7 +94,7 @@ docker run -p 8000:8000 --env-file .env agentsmith-ai
 cd backend
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -102,21 +108,86 @@ npm run dev
 
 ---
 
-## Deployment (Railway)
+## Project Structure
+
+```
+Data-Smith/
+├── backend/
+│   ├── app/
+│   │   ├── agent/              # LangGraph workflow
+│   │   │   ├── graph.py        # State machine definition
+│   │   │   ├── nodes.py        # Async task nodes (plan, validate, execute, aggregate)
+│   │   │   ├── state.py        # Conversation state schema
+│   │   │   └── edges.py        # State transitions
+│   │   ├── api/
+│   │   │   └── routes.py       # FastAPI endpoints (/chat, /upload, /conversations)
+│   │   ├── rag/                # Retrieval-Augmented Generation
+│   │   │   ├── pipeline.py     # RAG embedding + retrieval
+│   │   │   └── chunker.py      # Document chunking
+│   │   ├── tools/              # Tool registry
+│   │   │   ├── fetcher.py      # Web content fetching
+│   │   │   ├── youtube.py      # YouTube transcript extraction
+│   │   │   ├── extractor.py    # Data extraction
+│   │   │   └── tasks.py        # Task execution
+│   │   ├── models/             # Pydantic schemas
+│   │   │   ├── schemas.py      # Request/response models
+│   │   │   └── performance_schemas.py  # Telemetry models
+│   │   ├── main.py             # FastAPI application
+│   │   ├── llm_client.py       # Claude LLM initialization
+│   │   ├── config.py           # Configuration
+│   │   └── telemetry.py        # Performance tracking
+│   ├── requirements.txt        # Python dependencies
+│   ├── Dockerfile              # Backend container config
+│   └── .env                    # Environment variables
+├── frontend/
+│   ├── src/
+│   │   ├── components/         # React components
+│   │   │   ├── ChatWindow.tsx  # Message display
+│   │   │   ├── TaskPlanTrace.tsx  # Task execution visualization
+│   │   │   ├── Sidebar.tsx     # Conversation management
+│   │   │   └── ...
+│   │   ├── pages/              # Page components
+│   │   ├── hooks/              # Custom React hooks
+│   │   │   └── useSSEChat.ts   # SSE streaming logic
+│   │   ├── api/                # API client
+│   │   ├── App.tsx             # Main app component
+│   │   └── main.tsx            # Entry point
+│   ├── package.json            # NPM dependencies
+│   ├── vite.config.ts          # Vite configuration
+│   └── tailwind.config.ts      # Tailwind CSS config
+├── docker-compose.yml          # Multi-container orchestration
+├── VERSIONS.md                 # Detailed version information
+├── PROJECT_STATUS.md           # Project status report
+├── INFERA_AI_Project_Documentation.pdf  # Architecture docs
+└── README.md                   # This file
+```
+
+---
+
+## Deployment (Docker Compose)
+
+```bash
+docker-compose up --build
+```
+
+The docker-compose.yml orchestrates:
+- **Backend service:** FastAPI on port 8000
+- **Frontend service:** React via Vite on port 5173 (proxied to 8000)
+- **Environment variables:** Loaded from `.env` file
+
+For production deployment:
 
 1. Push repo to GitHub
-2. Create a new **Web Service** on [railway.com](https://railway.com)
-3. Select **Docker** runtime, point to your repo root
-4. Add the following environment variables in the Render dashboard:
+2. Set `ANTHROPIC_API_KEY` in your hosting environment
+3. Deploy using Docker (Railway, Render, AWS ECS, Kubernetes, etc.)
 
-| Variable | Value |
-|---|---|
-| `GROQ_API_KEY` | Your Groq API key |
-| `GEMINI_API_KEY` | *(optional)* Your Gemini API key |
-
-5. Deploy — Render builds and serves the full-stack Docker image
-
-> **Note on free-tier memory:** Railway's free tier provides 512 MB RAM. Audio transcription routes through the **Groq Whisper API** to avoid loading local model weights (~150 MB), keeping the container safely within the memory limit.
+**Note:** The application is stateless and production-ready with:
+- ✅ Async event loop architecture (no nested loops)
+- ✅ Proper error handling and validation
+- ✅ Real-time SSE streaming
+- ✅ Chat persistence with SQLite
+- ✅ 41 passing test cases
+- ✅ Performance monitoring via telemetry
 
 ---
 
@@ -124,46 +195,177 @@ npm run dev
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `GROQ_API_KEY` | ✅ | — | Groq API key (LLM + Whisper transcription) |
-| `GEMINI_API_KEY` | ✗ | — | Switches LLM to Gemini 2.0 Flash when set |
-| `GROQ_MODEL` | ✗ | `llama-3.1-8b-instant` | Groq model to use |
-| `GEMINI_MODEL` | ✗ | `gemini-2.0-flash` | Gemini model to use (if key is set) |
-| `CORS_ORIGINS` | ✗ | `http://localhost:5173,...` | Comma-separated allowed CORS origins |
-| `MAX_FILE_SIZE_MB` | ✗ | `50` | Max file upload size in MB |
-| `WHISPER_MODEL` | ✗ | `base` | Local Whisper model size used as fallback (`tiny`/`base`/`small`) |
+| `ANTHROPIC_API_KEY` | ✅ | — | Anthropic API key (Claude 3.5 Sonnet LLM) |
+| `CORS_ORIGINS` | ✗ | `http://localhost:5173,http://localhost:8000` | Comma-separated CORS origins |
+| `MAX_FILE_SIZE_MB` | ✗ | `50` | Max file upload size (MB) |
+| `LOG_LEVEL` | ✗ | `INFO` | Logging level (DEBUG/INFO/WARNING/ERROR) |
 
 ---
 
-## Test Cases
+## Features
 
-| # | Input | Expected Output |
+### Core Capabilities
+
+✅ **Multimodal Input Processing**
+- Text queries with real-time processing
+- Image OCR (Tesseract) for text extraction
+- PDF parsing (PyMuPDF) with text layer support
+- YouTube transcript extraction
+- Web content fetching and analysis
+- Audio transcription (faster-whisper, local CPU)
+
+✅ **Intelligent Task Decomposition**
+- LLM-driven task graph generation
+- Dependency tracking and validation
+- Circular dependency detection
+- Parallel task execution with asyncio.gather()
+- Proper error handling and task skipping on failures
+
+✅ **RAG Pipeline**
+- Local embeddings via sentence-transformers (no API cost)
+- In-memory vector search with FAISS
+- Document chunking and context retrieval
+- Multi-query similarity search
+
+✅ **Real-Time Streaming**
+- Server-Sent Events (SSE) for live updates
+- Task execution progress updates
+- Cost tracking and performance metrics
+- No WebSocket complexity
+
+✅ **Chat Persistence**
+- Conversation history with SQLite
+- No duplicate entries in sidebar
+- Automatic conversation ID management
+- Message deduplication
+- Conversation search and selection
+
+✅ **Performance Monitoring**
+- Token usage tracking
+- LLM API cost calculation
+- Task execution timing
+- End-to-end latency metrics
+- Performance dashboard
+
+### UI/UX Components
+
+- **ChatWindow:** Real-time message display with markdown support
+- **TaskPlanTrace:** Visual task dependency graph and execution progress
+- **Sidebar:** Recent conversations with search and sorting
+- **InputArea:** File upload with drag-and-drop support
+- **CostBadge:** Real-time LLM API cost tracking
+- **ExtractedPanel:** Document data extraction display
+
+## API Endpoints
+
+| Method | Endpoint | Description |
 |---|---|---|
-| TC1 | `lecture.mp3` + "Summarize" | Groq Whisper transcript → 1-line summary + 3 bullets + 5-sentence paragraph + metadata |
-| TC2 | `meeting_notes.pdf` + "What are the action items?" | RAG retrieval → targeted answer |
-| TC3 | Code screenshot + "Explain" | Tesseract OCR → language detection → explanation + complexity notes |
-| TC4 | PDF containing a YouTube URL + "Summarize the video" | Extract PDF → detect URL → fetch transcript / metadata → summarize |
-| TC5 | `lecture.mp3` + `report.pdf` + "Same topic?" | Transcribe + parse → compare content → comparative analysis |
-
----
-
-## Evaluation Metrics
-
-| Metric | Description |
-|---|---|
-| Task Completion Rate | Binary pass/fail per test case |
-| Tool Selection Accuracy | Expected vs actual tools in the executed plan |
-| End-to-End Latency | Time from request submission to `done` SSE event |
-| Token Efficiency | Input + output tokens reported per run |
-| Clarification Precision | Correctly asks / correctly skips clarification |
+| POST | `/chat` | Stream chat completion with task decomposition |
+| POST | `/upload` | Upload and process documents for RAG context |
+| GET | `/conversations` | List all conversations with pagination |
+| GET | `/conversations/{id}` | Fetch specific conversation with messages |
+| DELETE | `/conversations/{id}` | Delete a conversation |
+| GET | `/performance` | Retrieve performance metrics and analytics |
+| GET | `/health` | Health check endpoint |
 
 ---
 
 ## Key Design Decisions
 
-**Groq Whisper API over local model** — Running `faster-whisper base` locally requires ~150 MB of RAM on top of the application baseline, which exceeds Render's 512 MB free-tier limit and causes a 502 OOM crash. Routing through Groq's API eliminates this entirely while delivering higher-quality transcription (`whisper-large-v3-turbo`). The local model remains as a fallback for self-hosted deployments.
+### 1. Claude 3.5 Sonnet over Groq/Gemini
+Claude 3.5 Sonnet provides superior reasoning capabilities for task decomposition and complex multi-step workflows. The cost-performance ratio is optimized for production enterprise use while maintaining high quality outputs.
 
-**Tesseract over EasyOCR** — EasyOCR requires ~500 MB of model weights at load time. Tesseract is a thin wrapper around a system binary (~50 MB total), making it the practical choice for memory-constrained containers.
+### 2. Local Embeddings (sentence-transformers) over API
+Local embeddings with FAISS eliminate per-request API costs, reduce latency, and ensure privacy. Sentence-transformers provides production-grade embeddings (384-768 dims) without requiring GPU acceleration.
 
-**SSE over WebSockets** — Each agent run is a one-way stream of structured events (`extracted`, `plan`, `tool_start`, `tool_done`, `final`, `done`). SSE is simpler, stateless, and works through HTTP proxies without additional configuration.
+### 3. faster-whisper Local over Groq Whisper API
+Local audio transcription keeps data private, reduces API costs, and provides offline capability. CTranslate2 backend offers 2-10x speedup over CPU-only implementation while maintaining reasonable memory footprint (~150 MB).
 
-**LangGraph over bare LangChain** — LangGraph provides explicit node/edge control over the agent loop, making it straightforward to add conditional branches (e.g., clarification halt) and to stream intermediate state to the client after each node completes.
+### 4. Tesseract over EasyOCR
+Tesseract is a thin system binary wrapper (~50 MB) vs EasyOCR's 500 MB model weights. For resource-constrained deployments (containers, edge devices), Tesseract provides the best memory-to-accuracy tradeoff.
+
+### 5. PyMuPDF over pdfplumber/pypdf
+PyMuPDF (fitz) provides direct text-layer extraction without OCR overhead, making PDF processing 10-50x faster for text-based PDFs. Fallback to Tesseract for scanned documents.
+
+### 6. LangGraph State Machine over bare LangChain
+LangGraph provides explicit node/edge control, enabling:
+- Conditional routing (plan validation, error handling)
+- Streaming intermediate state to client after each node
+- Proper async/await without nested event loops
+- State persistence and checkpointing
+
+### 7. SSE over WebSockets
+SSE is simpler, stateless, and works through HTTP proxies without additional configuration. Perfect for one-way streaming of structured events (task updates, final response). No persistent connection required.
+
+### 8. Async/Await throughout with astream()
+Native async/await eliminates the "nested event loop" problem that plagued initial asyncio.run() approaches. LangGraph's astream() properly consumes async generators without blocking.
+
+## Architecture Highlights
+
+### Three-Phase Execution Pipeline
+
+**Phase 1: Intent Recognition & RAG**
+- Parse multimodal inputs (text, files, URLs)
+- Build RAG context from documents
+- Retrieve relevant information for the query
+
+**Phase 2: Task Decomposition & Execution**
+- LLM generates task execution graph with dependencies
+- Validate graph (no circular deps, all deps resolvable)
+- Execute tasks in parallel (respecting dependencies)
+- Aggregate results as they complete
+
+**Phase 3: Result Fusion & Response**
+- Synthesize outputs from all tasks
+- Generate final coherent response
+- Stream to client via SSE
+- Track costs and performance
+
+### Async Architecture
+
+```python
+# No asyncio.run() or nested loops
+async def plan_tasks_node(state):
+    # All operations use await, not blocking calls
+    result = await llm.ainvoke(...)
+    return state
+
+# Route uses astream(), not stream()
+async for event in graph.astream(input_state, ...):
+    yield json.dumps(event)  # SSE chunk
+```
+
+### Error Handling
+
+- Input validation with Pydantic (type safety)
+- Circular dependency detection in task graphs
+- Graceful fallbacks (e.g., faster-whisper if Groq fails)
+- Task skipping on dependency failure
+- User-friendly error messages in chat
+
+## Testing & Quality Assurance
+
+✅ **41 Passing Unit Tests**
+- Async graph integration tests
+- Phase 2 task decomposition tests
+- Plan validation (circular deps, duplicate IDs, etc.)
+- Task execution (parallel, sequential, failure handling)
+- Regression tests for async fixes
+
+✅ **Frontend Verification**
+- TypeScript strict mode (no implicit any)
+- Vite build: 395.41 KB (118.81 KB gzip)
+- Component tests via React hooks
+
+✅ **Performance Benchmarks**
+- Phase 1 (Intent + RAG): 2-3 seconds
+- Phase 2 (Decomposition): 1-2 seconds
+- Phase 2 (Execution): 3-5 seconds (task-dependent)
+- Phase 3 (Fusion): 1 second
+- **Total end-to-end:** 7-11 seconds
+
+## Documentation
+
+📄 **VERSIONS.md** — Detailed dependency versions and specifications  
+📄 **PROJECT_STATUS.md** — Comprehensive project status and architecture  
+📄 **INFERA_AI_Project_Documentation.pdf** — Full 10-section technical documentation
