@@ -1,6 +1,6 @@
 # INFERA AI
 
-A production-ready, multimodal AI agent platform that processes **Text, Images, PDFs, Videos, and Audio** simultaneously — extracts content, understands your intent, and intelligently executes multi-step tasks through a sophisticated three-phase execution pipeline using **LangGraph** orchestration backed by **Claude 3.5 Sonnet** (Anthropic).
+A production-ready, multimodal AI agent platform that processes **Text, Images, PDFs, Videos, and Audio** simultaneously — extracts content, understands your intent, and intelligently executes multi-step tasks through a sophisticated three-phase execution pipeline using **LangGraph** orchestration backed by **Groq LLM** (Qwen 3.8 27B, with Gemini fallback).
 
 ---
 
@@ -46,7 +46,8 @@ FastAPI 0.141.1 / Uvicorn 0.53.0  /api/chat
 
 | Layer | Technology | Version |
 |---|---|---|
-| **LLM / Agent Brain** | Claude 3.5 Sonnet (Anthropic) | Latest |
+| **LLM / Agent Brain** | Groq (Qwen 3.8 27B) | Latest |
+| **LLM Fallback** | Google Gemini 2.0 Flash (optional) | - |
 | **Agent Orchestration** | LangGraph | 0.2.76 |
 | **LLM Framework** | LangChain | 0.3.30 |
 | **Embeddings** | sentence-transformers | 6.1.0 (local, no API cost) |
@@ -75,10 +76,11 @@ FastAPI 0.141.1 / Uvicorn 0.53.0  /api/chat
 git clone <repo-url>
 cd Data-Smith
 cp .env.example .env
-# Edit .env — add ANTHROPIC_API_KEY (required for Claude 3.5 Sonnet)
+# Edit .env — add GROQ_API_KEY (required for Groq LLM)
 ```
 
-Get your Anthropic API key at [console.anthropic.com](https://console.anthropic.com).
+Get your free Groq API key at [console.groq.com](https://console.groq.com).  
+*(Optional)* Get a Gemini API key at [aistudio.google.com](https://aistudio.google.com/app/apikey) if you want to switch to Gemini 2.0 Flash.
 
 ### 2. Run with Docker (recommended)
 
@@ -133,7 +135,7 @@ Data-Smith/
 │   │   │   ├── schemas.py      # Request/response models
 │   │   │   └── performance_schemas.py  # Telemetry models
 │   │   ├── main.py             # FastAPI application
-│   │   ├── llm_client.py       # Claude LLM initialization
+│   │   ├── llm_client.py       # Groq/Gemini LLM initialization
 │   │   ├── config.py           # Configuration
 │   │   └── telemetry.py        # Performance tracking
 │   ├── requirements.txt        # Python dependencies
@@ -195,10 +197,12 @@ For production deployment:
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` | ✅ | — | Anthropic API key (Claude 3.5 Sonnet LLM) |
+| `GROQ_API_KEY` | ✅ | — | Groq API key (primary LLM provider) |
+| `GROQ_MODEL` | ✗ | `qwen/qwen3.8-27b` | Groq model: `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `gemma2-9b-it` |
+| `GEMINI_API_KEY` | ✗ | — | Switches to Gemini 2.0 Flash when set |
 | `CORS_ORIGINS` | ✗ | `http://localhost:5173,http://localhost:8000` | Comma-separated CORS origins |
 | `MAX_FILE_SIZE_MB` | ✗ | `50` | Max file upload size (MB) |
-| `LOG_LEVEL` | ✗ | `INFO` | Logging level (DEBUG/INFO/WARNING/ERROR) |
+| `WHISPER_MODEL` | ✗ | `base` | Audio transcription model: `tiny`, `base`, `small`, `medium` |
 
 ---
 
@@ -272,13 +276,13 @@ For production deployment:
 
 ## Key Design Decisions
 
-### 1. Claude 3.5 Sonnet over Groq/Gemini
-Claude 3.5 Sonnet provides superior reasoning capabilities for task decomposition and complex multi-step workflows. The cost-performance ratio is optimized for production enterprise use while maintaining high quality outputs.
+### 1. Groq (Qwen 3.8 27B) over Anthropic Claude
+Groq provides superior speed with the latest Qwen 3.8 27B model, which offers excellent reasoning at a fraction of the latency of larger models. The free tier includes 200K tokens/day, making it ideal for development and testing. Fallback to Gemini 2.0 Flash when configured for redundancy.
 
 ### 2. Local Embeddings (sentence-transformers) over API
 Local embeddings with FAISS eliminate per-request API costs, reduce latency, and ensure privacy. Sentence-transformers provides production-grade embeddings (384-768 dims) without requiring GPU acceleration.
 
-### 3. faster-whisper Local over Groq Whisper API
+### 3. faster-whisper Local over API-based Transcription
 Local audio transcription keeps data private, reduces API costs, and provides offline capability. CTranslate2 backend offers 2-10x speedup over CPU-only implementation while maintaining reasonable memory footprint (~150 MB).
 
 ### 4. Tesseract over EasyOCR
@@ -298,7 +302,7 @@ LangGraph provides explicit node/edge control, enabling:
 SSE is simpler, stateless, and works through HTTP proxies without additional configuration. Perfect for one-way streaming of structured events (task updates, final response). No persistent connection required.
 
 ### 8. Async/Await throughout with astream()
-Native async/await eliminates the "nested event loop" problem that plagued initial asyncio.run() approaches. LangGraph's astream() properly consumes async generators without blocking.
+Native async/await eliminates the "nested event loop" problem. LangGraph's astream() properly consumes async generators without blocking.
 
 ## Architecture Highlights
 
