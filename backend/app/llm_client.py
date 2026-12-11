@@ -244,7 +244,11 @@ def invoke_llm(messages: list, max_tokens: int | None = None, stage: str = "llm"
     """
     Invoke the configured LLM with rate-limit pacing, exact token tracking,
     and safe retry-after handling (never retrying oversized requests unchanged).
+    Records LLM_CALL_* trace events.
     """
+    from .tracing import get_trace_context
+    from .tracing.instrumentation import ExecutionTimer
+    
     limit = max_tokens or settings.llm_task_max_tokens
     if not settings.use_gemini:
         limit = min(limit, max(settings.groq_otpm_limit - 50, 100))
@@ -253,50 +257,197 @@ def invoke_llm(messages: list, max_tokens: int | None = None, stage: str = "llm"
     est_in = max(est_chars // 4, 20)
 
     wait_ms = rate_limiter.acquire(est_input_tokens=est_in, reserved_output_tokens=limit)
-    t0 = time.time()
-    llm = build_llm(max_tokens=limit)
-
-    try:
-        response = llm.invoke(messages)
-    except Exception as exc:
-        if is_rate_limit_error(exc):
-            retry_after = parse_retry_after_seconds(exc)
-            # Only retry once if provider gives a short retry-after AND we reduce max_tokens
-            # (never retry oversized requests unchanged).
-            reduced_limit = min(limit, 350)
-            if retry_after is not None and retry_after <= 15.0 and reduced_limit < limit:
-                log.warning(
-                    "HTTP 429 at stage=%s; sleeping %.2fs and retrying with reduced max_tokens=%d",
-                    stage,
-                    retry_after,
-                    reduced_limit,
-                )
-                time.sleep(retry_after + 0.25)
-                wait_ms += round((retry_after + 0.25) * 1000)
-                response = build_llm(max_tokens=reduced_limit).invoke(messages)
-            else:
-                raise
-        else:
-            raise
-
-    duration_ms = round((time.time() - t0) * 1000)
-    inp, out, tot, exact = _extract_usage(response)
-    if exact:
-        rate_limiter.record(inp, out)
-    else:
-        rate_limiter.record(est_in, min(limit, 200))
-
-    tracker = get_request_usage_tracker()
-    if tracker is not None:
-        tracker.record(
-            CallUsage(
-                stage=stage,
-                input_tokens=inp,
-                output_tokens=out,
-                total_tokens=tot,
-                exact=exact,
-                duration_ms=duration_ms,
-                wait_ms=wait_ms,
+    
+    # Initialize tracing
+    trace_ctx = get_trace_context()
+    provider = settings.gemini_model.split("/")[0] if settings.use_gemini else "groq"
+    model = settings.gemini_model if settings.use_gemini else settings.groq_model
+    
+    # Log LLM_CALL_STARTED
+    if trace_ctx:
+        from .tracing import get_event_logger
+        logger = get_event_logger()
+        if logger:
+            import datetime
+            logger.log_llm_call_started(
+                provider=provider,
+                model=model,
+                metadata={
+                    "stage": stage,
+                    "estimated_input_tokens": est_in,
+                    "max_output_tokens": limit,
+                    "wait_ms": wait_ms,
+                },
             )
-        )
-    return response
+    
+    with ExecutionTimer("llm_call") as timer:
+        llm = build_llm(max_tokens=limit)
+        try:
+            response = llm.invoke(messages)
+            duration_ms = timer.duration_ms
+            
+            # Extract usage
+            inp, out, tot, exact = _extract_usage(response)
+            if exact:
+                rate_limiter.record(inp, out)
+            else:
+                rate_limiter.record(est_in, min(limit, 200))
+            
+            # Log LLM_CALL_COMPLETED
+            if trace_ctx:
+                from .tracing import get_event_logger
+                logger = get_event_logger()
+                if logger:
+                    logger.log_llm_call_completed(
+                        provider=provider,
+                        model=model,
+                        duration_ms=duration_ms,
+                        input_tokens=inp,
+                        output_tokens=out,
+                        metadata={
+                            "stage": stage,
+                            "tokens_exact": exact,
+                            "wait_ms": wait_ms,
+                        },
+                    )
+            
+            # Record to request tracker
+            tracker = get_request_usage_tracker()
+            if tracker is not None:
+                tracker.record(
+                    CallUsage(
+                        stage=stage,
+                        input_tokens=inp,
+                        output_tokens=out,
+                        total_tokens=tot,
+                        exact=exact,
+                        duration_ms=duration_ms,
+                        wait_ms=wait_ms,
+                    )
+                )
+            
+            return response
+        
+        except Exception as exc:
+            duration_ms = timer.duration_ms
+            
+            # Log LLM_CALL_FAILED or retry
+            is_rate_limit = is_rate_limit_error(exc)
+            
+            if is_rate_limit:
+                retry_after = parse_retry_after_seconds(exc)
+                reduced_limit = min(limit, 350)
+                if retry_after is not None and retry_after <= 15.0 and reduced_limit < limit:
+                    # Log the failed attempt
+                    if trace_ctx:
+                        from .tracing import get_event_logger
+                        logger = get_event_logger()
+                        if logger:
+                            logger.log_llm_call_failed(
+                                provider=provider,
+                                model=model,
+                                duration_ms=duration_ms,
+                                error_message=f"Rate limited (429); retrying with reduced tokens after {retry_after}s",
+                                metadata={
+                                    "stage": stage,
+                                    "retry_after_seconds": retry_after,
+                                    "wait_ms": wait_ms,
+                                },
+                            )
+                    
+                    # Retry with reduced limit
+                    log.warning(
+                        "HTTP 429 at stage=%s; sleeping %.2fs and retrying with reduced max_tokens=%d",
+                        stage,
+                        retry_after,
+                        reduced_limit,
+                    )
+                    time.sleep(retry_after + 0.25)
+                    wait_ms_retry = round((retry_after + 0.25) * 1000)
+                    
+                    # Retry invoke
+                    with ExecutionTimer("llm_call_retry") as timer_retry:
+                        llm_retry = build_llm(max_tokens=reduced_limit)
+                        response_retry = llm_retry.invoke(messages)
+                        duration_ms_retry = timer_retry.duration_ms
+                    
+                    # Extract usage from retry
+                    inp_retry, out_retry, tot_retry, exact_retry = _extract_usage(response_retry)
+                    if exact_retry:
+                        rate_limiter.record(inp_retry, out_retry)
+                    else:
+                        rate_limiter.record(est_in, min(reduced_limit, 200))
+                    
+                    # Log successful retry
+                    if trace_ctx:
+                        from .tracing import get_event_logger
+                        logger = get_event_logger()
+                        if logger:
+                            logger.log_llm_call_completed(
+                                provider=provider,
+                                model=model,
+                                duration_ms=duration_ms_retry,
+                                input_tokens=inp_retry,
+                                output_tokens=out_retry,
+                                metadata={
+                                    "stage": stage,
+                                    "tokens_exact": exact_retry,
+                                    "retry_after_seconds": retry_after,
+                                    "total_wait_ms": wait_ms + wait_ms_retry,
+                                    "retry_attempt": 1,
+                                },
+                            )
+                    
+                    # Record retry to tracker
+                    tracker = get_request_usage_tracker()
+                    if tracker is not None:
+                        tracker.record(
+                            CallUsage(
+                                stage=stage,
+                                input_tokens=inp_retry,
+                                output_tokens=out_retry,
+                                total_tokens=tot_retry,
+                                exact=exact_retry,
+                                duration_ms=duration_ms_retry,
+                                wait_ms=wait_ms + wait_ms_retry,
+                            )
+                        )
+                    
+                    return response_retry
+                else:
+                    # Unrecoverable rate limit error
+                    if trace_ctx:
+                        from .tracing import get_event_logger
+                        logger = get_event_logger()
+                        if logger:
+                            logger.log_llm_call_failed(
+                                provider=provider,
+                                model=model,
+                                duration_ms=duration_ms,
+                                error_message=str(exc),
+                                metadata={
+                                    "stage": stage,
+                                    "retry_after_seconds": retry_after,
+                                    "wait_ms": wait_ms,
+                                    "unrecoverable": True,
+                                },
+                            )
+                    raise
+            else:
+                # Non-rate-limit error
+                if trace_ctx:
+                    from .tracing import get_event_logger
+                    logger = get_event_logger()
+                    if logger:
+                        logger.log_llm_call_failed(
+                            provider=provider,
+                            model=model,
+                            duration_ms=duration_ms,
+                            error_message=str(exc),
+                            metadata={
+                                "stage": stage,
+                                "wait_ms": wait_ms,
+                                "error_type": type(exc).__name__,
+                            },
+                        )
+                raise

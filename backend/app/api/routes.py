@@ -11,7 +11,15 @@ from ..agent.state import AgentState
 from ..config import settings
 from ..llm_client import get_request_usage_tracker, start_request_usage_tracker
 from ..models.performance_schemas import PerformanceResponse
-from ..telemetry import get_performance_metrics, record_request
+from ..telemetry import (
+    get_performance_metrics,
+    record_request,
+    record_trace,
+    record_execution_event,
+    complete_trace,
+)
+from ..tracing import TraceContext, set_trace_context
+from ..tracing.instrumentation import get_or_create_event_logger_singleton
 
 router = APIRouter()
 
@@ -41,8 +49,11 @@ async def health():
 async def chat(
     query: str = Form(default=""),
     session_id: Optional[str] = Form(default=None),
+    installation_id: Optional[str] = Form(default=None),
     files: List[UploadFile] = File(default=[]),
 ):
+    from datetime import datetime, timezone
+    
     run_id = str(uuid.uuid4())
     if not session_id:
         session_id = run_id
@@ -90,6 +101,16 @@ async def chat(
         "task_execution_results": {},
     }
 
+    # Initialize trace context
+    trace_id = str(uuid.uuid4())
+    trace_context = TraceContext(
+        trace_id=trace_id,
+        installation_id=installation_id or "unknown",
+        conversation_id=session_id,
+        request_id=run_id,
+    )
+    set_trace_context(trace_context)
+
     async def event_stream():
         """
         Stream SSE events progressively as each LangGraph node completes.
@@ -99,11 +120,61 @@ async def chat(
         
         ASYNC iteration with astream() — compatible with async task nodes and FastAPI.
         """
+        # Initialize trace and event logging with database callback
+        t_trace_start = time.time()
+        trace_start_iso = datetime.now(timezone.utc).isoformat()
+        
+        # Create event callback that persists to database
+        def on_event_callback(event):
+            """Callback to persist trace events to database."""
+            try:
+                record_execution_event(
+                    event_id=event.event_id,
+                    trace_id=event.trace_id,
+                    event_type=event.event_type,
+                    component_name=event.component_name,
+                    timestamp=event.timestamp,
+                    duration_ms=event.duration_ms,
+                    status=event.status,
+                    metadata=event.metadata,
+                    error_message=event.error_message,
+                )
+            except Exception as e:
+                # Telemetry must never interrupt execution
+                import logging
+                logging.warning(f"Failed to persist trace event: {e}")
+        
+        # Initialize event logger with database callback
+        event_logger = get_or_create_event_logger_singleton(on_event_callback=on_event_callback)
+        
+        # Record trace initialization
+        query_summary = query[:100] if query else "(no query)"
+        record_trace(
+            trace_id=trace_id,
+            installation_id=trace_context.installation_id,
+            conversation_id=session_id,
+            request_id=run_id,
+            query_summary=query_summary,
+            execution_status="in_progress",
+            model_used=settings.active_model,
+        )
+        
+        # Emit trace_started event to client
+        trace_started_event = {
+            "type": "trace_started",
+            "trace_id": trace_id,
+            "installation_id": trace_context.installation_id,
+            "conversation_id": session_id,
+            "timestamp": trace_start_iso,
+        }
+        yield f"data: {json.dumps(trace_started_event)}\n\n"
+        
         start_request_usage_tracker()
         t_req_start = time.time()
         emitted_count = 0
         last_state: dict = initial_state
         stream_error_category: Optional[str] = None
+        execution_status = "success"
         try:
             # Use astream() for proper async iteration with async task nodes
             async for step in agent_graph.astream(initial_state, stream_mode="values"):
@@ -113,6 +184,7 @@ async def chat(
                     yield f"data: {json.dumps(event)}\n\n"
                 emitted_count = len(all_events)
         except Exception as exc:
+            execution_status = "failed"
             stream_error_category = "rate_limit" if "429" in str(exc) else "stream_error"
             error_event = {"type": "error", "message": str(exc), "recoverable": False}
             yield f"data: {json.dumps(error_event)}\n\n"
@@ -120,6 +192,7 @@ async def chat(
         finally:
             try:
                 total_ms = round((time.time() - t_req_start) * 1000, 2)
+                trace_total_ms = round((time.time() - t_trace_start) * 1000, 2)
                 statuses = last_state.get("modality_statuses") or {}
                 modalities_used = sorted(set(file_types.values())) if file_types else ["text"]
                 if query.strip() and file_types and "text" not in modalities_used:
@@ -140,12 +213,16 @@ async def chat(
 
                 if stream_error_category:
                     completion_status = "failed"
+                    execution_status = "failed"
                 elif failed_mods and succeeded_mods:
                     completion_status = "partial"
+                    execution_status = "partial"
                 elif failed_mods and not succeeded_mods:
                     completion_status = "failed"
+                    execution_status = "failed"
                 else:
                     completion_status = "success"
+                    execution_status = "success"
 
                 fusion_ctx = last_state.get("fusion_context") or {}
                 if last_state.get("needs_clarification"):
@@ -163,6 +240,33 @@ async def chat(
                 rate_limit_errs = int(timings.get("_rate_limit_errors", 0))
                 if stream_error_category == "rate_limit":
                     rate_limit_errs = max(rate_limit_errs, 1)
+
+                # Complete trace with final metrics
+                complete_trace(
+                    trace_id=trace_id,
+                    execution_status=execution_status,
+                    total_duration_ms=trace_total_ms,
+                    input_tokens=tracker.tokens_input if has_exact else None,
+                    output_tokens=tracker.tokens_output if has_exact else None,
+                    total_tokens=tracker.total_tokens if has_exact else None,
+                    model_used=settings.active_model,
+                    metadata={
+                        "node_count": 0,  # TODO: Stage 2
+                        "task_count": len(last_state.get("task_plan", {}).get("tasks", [])) if last_state.get("task_plan") else 0,
+                        "llm_call_count": tracker.llm_calls if tracker is not None else 0,
+                        "tool_call_count": 0,  # TODO: Stage 2
+                    },
+                )
+                
+                # Emit trace_completed event
+                trace_completed_event = {
+                    "type": "trace_completed",
+                    "trace_id": trace_id,
+                    "execution_status": execution_status,
+                    "total_duration_ms": trace_total_ms,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+                yield f"data: {json.dumps(trace_completed_event)}\n\n"
 
                 record_request(
                     request_id=run_id,

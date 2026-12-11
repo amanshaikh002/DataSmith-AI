@@ -3,6 +3,20 @@ import { v4 as uuidv4 } from "uuid";
 import { sendMessage, SSEEvent } from "../api/client";
 import { storage, Conversation } from "../utils/storage";
 
+/**
+ * Get or generate persistent Installation ID.
+ * Stored in localStorage, used to track the same user across sessions.
+ */
+function getOrGenerateInstallationId(): string {
+  const key = "installation_id";
+  let id = localStorage.getItem(key);
+  if (!id) {
+    id = uuidv4();
+    localStorage.setItem(key, id);
+  }
+  return id;
+}
+
 export type ToolStep = {
   tool: string;
   status: "pending" | "running" | "done" | "error";
@@ -83,6 +97,9 @@ export function useSSEChat(conversationId?: string) {
   const [isLoading, setIsLoading] = useState(false);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(conversationId || null);
   const sessionId = useRef(uuidv4());
+  const installationId = useRef(getOrGenerateInstallationId());  // Persistent installation ID
+  const activeRequestId = useRef<string | null>(null);  // Track active SSE request
+  const abortControllerRef = useRef<AbortController | null>(null);  // Cancel active request
   const hasInitialized = useRef(false);  // Prevent double-load on mount
   const previousConversationId = useRef<string | null | undefined>(null);  // Track if conversation changed
 
@@ -138,23 +155,13 @@ export function useSSEChat(conversationId?: string) {
     }
   }, [conversationId]);
 
-  // Save conversation to localStorage - immediate and atomic
-  const saveConversation = useCallback((title?: string, forceNew: boolean = false) => {
-    setMessages((currentMessages) => {
-      if (!currentConversationId) return currentMessages;
-      
-      const existing = storage.getConversation(currentConversationId);
-      if (existing) {
-        existing.messages = currentMessages;
-        existing.updatedAt = Date.now();
-        if (title) {
-          existing.title = title;
-        }
-        storage.saveConversation(existing);
-      }
-      return currentMessages;
-    });
-  }, [currentConversationId]);
+  // Cleanup effect: Cancel SSE if component unmounts or conversation changes
+  useEffect(() => {
+    return () => {
+      // Don't cancel on unmount - let the request complete
+      // Only cancel when explicitly triggering New Chat
+    };
+  }, []);
 
   const updateLastAssistant = useCallback((updater: (msg: Message) => Message) => {
     setMessages((prev) => {
@@ -170,6 +177,14 @@ export function useSSEChat(conversationId?: string) {
     async (query: string, files: File[]) => {
       if (isLoading || !query.trim()) return;
       setIsLoading(true);
+
+      // Cancel any previous SSE request
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      abortControllerRef.current = new AbortController();
+      const currentRequestId = uuidv4();
+      activeRequestId.current = currentRequestId;
 
       // CRITICAL: Ensure conversation exists BEFORE adding messages
       let conversationId = currentConversationId;
@@ -220,6 +235,12 @@ export function useSSEChat(conversationId?: string) {
 
       try {
         await sendMessage(query, files, sessionId.current, (event: SSEEvent) => {
+          // CRITICAL: Verify this event belongs to the current request
+          if (activeRequestId.current !== currentRequestId) {
+            console.debug("Ignoring stale SSE event from previous request");
+            return;
+          }
+
           if (event.type === "modality_progress") {
             updateLastAssistant((m) => {
               const existing = m.modalityStatuses ?? [];
@@ -408,33 +429,49 @@ export function useSSEChat(conversationId?: string) {
               return msgs;
             });
           }
-        });
+        }, installationId.current);
       } catch (err: unknown) {
-        updateLastAssistant((m) => ({
-          ...m,
-          content: `⚠️ Connection error: ${err instanceof Error ? err.message : String(err)}`,
-          isStreaming: false,
-        }));
-        setIsLoading(false);
-        // Save conversation even after error
-        setMessages((msgs) => {
-          const conv = storage.getConversation(conversationId!);
-          if (conv) {
-            conv.messages = msgs;
-            conv.updatedAt = Date.now();
-            storage.saveConversation(conv);
+        // Don't update if request was cancelled or belongs to old request
+        if (activeRequestId.current === currentRequestId) {
+          if (err instanceof Error && err.name !== 'AbortError') {
+            updateLastAssistant((m) => ({
+              ...m,
+              content: `⚠️ Connection error: ${err.message}`,
+              isStreaming: false,
+            }));
           }
-          return msgs;
-        });
+          setIsLoading(false);
+          // Save conversation even after error
+          setMessages((msgs) => {
+            const conv = storage.getConversation(conversationId!);
+            if (conv) {
+              conv.messages = msgs;
+              conv.updatedAt = Date.now();
+              storage.saveConversation(conv);
+            }
+            return msgs;
+          });
+        }
       }
     },
     [isLoading, updateLastAssistant]
   );
 
-  // Start a new conversation
+  // Start a new conversation - CRITICAL: Must cancel active requests
   const startNewChat = useCallback(() => {
+    // Cancel any active SSE request immediately
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    abortControllerRef.current = null;
+    activeRequestId.current = null;
+
+    // Clear all state decisively
     setMessages([]);
     setCurrentConversationId(null);
+    setIsLoading(false);  // Stop loading indicator
+    
+    // Clear storage and refs
     storage.clearCurrentConversationId();
     hasInitialized.current = false;  // Reset so next mount loads fresh
     previousConversationId.current = null;

@@ -2,11 +2,15 @@ export async function sendMessage(
   query: string,
   files: File[],
   sessionId: string,
-  onEvent: (event: SSEEvent) => void
+  onEvent: (event: SSEEvent) => void,
+  installationId?: string
 ): Promise<void> {
   const formData = new FormData();
   formData.append("query", query);
   formData.append("session_id", sessionId);
+  if (installationId) {
+    formData.append("installation_id", installationId);
+  }
   files.forEach((f) => formData.append("files", f));
 
   const response = await fetch("/api/chat", { method: "POST", body: formData });

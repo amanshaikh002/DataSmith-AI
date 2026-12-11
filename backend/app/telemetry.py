@@ -94,9 +94,104 @@ def init_db(db_path: Optional[str | Path] = None) -> None:
                         status TEXT
                     );
 
+                    CREATE TABLE IF NOT EXISTS installations (
+                        installation_id TEXT PRIMARY KEY,
+                        first_seen TEXT NOT NULL,
+                        last_seen TEXT NOT NULL,
+                        total_traces INTEGER DEFAULT 0
+                    );
+
+                    CREATE TABLE IF NOT EXISTS traces (
+                        trace_id TEXT PRIMARY KEY,
+                        installation_id TEXT NOT NULL,
+                        conversation_id TEXT,
+                        request_id TEXT,
+                        query_summary TEXT,
+                        execution_status TEXT NOT NULL,
+                        start_time TEXT NOT NULL,
+                        end_time TEXT,
+                        total_duration_ms REAL,
+                        model_used TEXT,
+                        input_tokens INTEGER,
+                        output_tokens INTEGER,
+                        total_tokens INTEGER,
+                        total_steps INTEGER,
+                        node_count INTEGER,
+                        task_count INTEGER,
+                        llm_call_count INTEGER,
+                        tool_call_count INTEGER,
+                        FOREIGN KEY (installation_id) REFERENCES installations(installation_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS execution_events (
+                        event_id TEXT PRIMARY KEY,
+                        trace_id TEXT NOT NULL,
+                        event_type TEXT NOT NULL,
+                        component_name TEXT NOT NULL,
+                        timestamp TEXT NOT NULL,
+                        duration_ms REAL,
+                        status TEXT,
+                        metadata TEXT,
+                        error_message TEXT,
+                        FOREIGN KEY (trace_id) REFERENCES traces(trace_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS node_executions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        trace_id TEXT NOT NULL,
+                        node_name TEXT NOT NULL,
+                        start_time TEXT NOT NULL,
+                        end_time TEXT,
+                        duration_ms REAL,
+                        status TEXT,
+                        input_summary TEXT,
+                        output_summary TEXT,
+                        FOREIGN KEY (trace_id) REFERENCES traces(trace_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS llm_calls (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        trace_id TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        start_time TEXT NOT NULL,
+                        end_time TEXT,
+                        duration_ms REAL,
+                        input_tokens INTEGER,
+                        output_tokens INTEGER,
+                        total_tokens INTEGER,
+                        status TEXT,
+                        fallback_attempted INTEGER DEFAULT 0,
+                        error_message TEXT,
+                        FOREIGN KEY (trace_id) REFERENCES traces(trace_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS task_executions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        trace_id TEXT NOT NULL,
+                        task_id TEXT NOT NULL,
+                        task_name TEXT NOT NULL,
+                        start_time TEXT NOT NULL,
+                        end_time TEXT,
+                        duration_ms REAL,
+                        status TEXT,
+                        dependencies TEXT,
+                        result_summary TEXT,
+                        error_message TEXT,
+                        FOREIGN KEY (trace_id) REFERENCES traces(trace_id)
+                    );
+
                     CREATE INDEX IF NOT EXISTS idx_requests_timestamp ON requests(timestamp);
                     CREATE INDEX IF NOT EXISTS idx_stages_request_id ON stages(request_id);
                     CREATE INDEX IF NOT EXISTS idx_tools_request_id ON tool_executions(request_id);
+                    CREATE INDEX IF NOT EXISTS idx_traces_installation_id ON traces(installation_id);
+                    CREATE INDEX IF NOT EXISTS idx_traces_conversation_id ON traces(conversation_id);
+                    CREATE INDEX IF NOT EXISTS idx_traces_start_time ON traces(start_time);
+                    CREATE INDEX IF NOT EXISTS idx_events_trace_id ON execution_events(trace_id);
+                    CREATE INDEX IF NOT EXISTS idx_events_timestamp ON execution_events(timestamp);
+                    CREATE INDEX IF NOT EXISTS idx_node_execs_trace_id ON node_executions(trace_id);
+                    CREATE INDEX IF NOT EXISTS idx_llm_calls_trace_id ON llm_calls(trace_id);
+                    CREATE INDEX IF NOT EXISTS idx_task_execs_trace_id ON task_executions(trace_id);
                     """
                 )
                 conn.commit()
@@ -629,4 +724,173 @@ def get_performance_metrics(
         "activity": activity,
         "recent_requests": recent_requests,
     }
+
+
+def record_trace(
+    *,
+    trace_id: str,
+    installation_id: str,
+    conversation_id: Optional[str] = None,
+    request_id: Optional[str] = None,
+    query_summary: Optional[str] = None,
+    execution_status: str = "in_progress",
+    model_used: Optional[str] = None,
+    db_path: Optional[str | Path] = None,
+) -> None:
+    """
+    Create a new trace record in the database.
+    Non-raising to prevent telemetry failures from interrupting execution.
+    """
+    try:
+        init_db(db_path)
+        ts = datetime.now(timezone.utc).isoformat()
+        
+        with _DB_LOCK:
+            conn = _connect(db_path)
+            try:
+                # Ensure installation record exists
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO installations (installation_id, first_seen, last_seen, total_traces)
+                    VALUES (?, ?, ?, 0)
+                    """,
+                    (installation_id, ts, ts),
+                )
+                
+                # Create trace record
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO traces (
+                        trace_id, installation_id, conversation_id, request_id,
+                        query_summary, execution_status, start_time, model_used
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        trace_id,
+                        installation_id,
+                        conversation_id,
+                        request_id,
+                        query_summary,
+                        execution_status,
+                        ts,
+                        model_used,
+                    ),
+                )
+                
+                # Increment installation trace count
+                conn.execute(
+                    "UPDATE installations SET last_seen = ?, total_traces = total_traces + 1 WHERE installation_id = ?",
+                    (ts, installation_id),
+                )
+                
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception as exc:
+        log.warning("Telemetry record_trace failed (non-fatal): %s", exc)
+
+
+def record_execution_event(
+    *,
+    event_id: str,
+    trace_id: str,
+    event_type: str,
+    component_name: str,
+    timestamp: str,
+    duration_ms: Optional[float] = None,
+    status: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    error_message: Optional[str] = None,
+    db_path: Optional[str | Path] = None,
+) -> None:
+    """
+    Record a single execution event in the database.
+    Non-raising to prevent telemetry failures from interrupting execution.
+    """
+    try:
+        init_db(db_path)
+        
+        with _DB_LOCK:
+            conn = _connect(db_path)
+            try:
+                metadata_json = json.dumps(metadata) if metadata else None
+                conn.execute(
+                    """
+                    INSERT INTO execution_events (
+                        event_id, trace_id, event_type, component_name,
+                        timestamp, duration_ms, status, metadata, error_message
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        trace_id,
+                        event_type,
+                        component_name,
+                        timestamp,
+                        duration_ms,
+                        status,
+                        metadata_json,
+                        error_message,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception as exc:
+        log.warning("Telemetry record_execution_event failed (non-fatal): %s", exc)
+
+
+def complete_trace(
+    *,
+    trace_id: str,
+    execution_status: str = "success",
+    total_duration_ms: Optional[float] = None,
+    input_tokens: Optional[int] = None,
+    output_tokens: Optional[int] = None,
+    total_tokens: Optional[int] = None,
+    model_used: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    db_path: Optional[str | Path] = None,
+) -> None:
+    """
+    Complete a trace record with final status and metrics.
+    Non-raising to prevent telemetry failures from interrupting execution.
+    """
+    try:
+        init_db(db_path)
+        end_time = datetime.now(timezone.utc).isoformat()
+        
+        with _DB_LOCK:
+            conn = _connect(db_path)
+            try:
+                meta = metadata or {}
+                conn.execute(
+                    """
+                    UPDATE traces
+                    SET execution_status = ?, end_time = ?, total_duration_ms = ?,
+                        input_tokens = ?, output_tokens = ?, total_tokens = ?,
+                        model_used = ?,
+                        node_count = ?, task_count = ?, llm_call_count = ?, tool_call_count = ?
+                    WHERE trace_id = ?
+                    """,
+                    (
+                        execution_status,
+                        end_time,
+                        total_duration_ms,
+                        input_tokens,
+                        output_tokens,
+                        total_tokens,
+                        model_used,
+                        meta.get("node_count"),
+                        meta.get("task_count"),
+                        meta.get("llm_call_count"),
+                        meta.get("tool_call_count"),
+                        trace_id,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception as exc:
+        log.warning("Telemetry complete_trace failed (non-fatal): %s", exc)
 

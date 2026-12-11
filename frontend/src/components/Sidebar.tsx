@@ -4,6 +4,7 @@ import {
   MessageSquarePlus, 
   MessageSquare, 
   LayoutDashboard, 
+  Activity,
   BarChart2,
   Network, 
   Settings, 
@@ -28,6 +29,7 @@ export function Sidebar() {
   const navItems = [
     { icon: <MessageSquare size={18} />, label: "Chat", path: "/" },
     { icon: <LayoutDashboard size={18} />, label: "Dashboard", path: "/dashboard" },
+    { icon: <Activity size={18} />, label: "Flight Recorder", path: "/flight-recorder" },
     { icon: <BarChart2 size={18} />, label: "Performance", path: "/performance" },
     { icon: <Network size={18} />, label: "Architecture", path: "/architecture" },
   ];

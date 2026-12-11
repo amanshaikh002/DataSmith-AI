@@ -8,6 +8,7 @@ import logging
 from typing import Dict, List, Any, Optional, Callable, Coroutine
 
 from .schemas import Task, TaskPlan, ExecutionStatus, ExecutionContext
+from ..tracing import get_trace_context, get_event_logger
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +106,17 @@ class TaskExecutor:
         async with self.semaphore:
             task.execution_status = ExecutionStatus.RUNNING
             task.start_time = time.time()
+            t_start = time.time()
+            
+            trace_ctx = get_trace_context()
+            logger = get_event_logger() if trace_ctx else None
+            
+            if logger:
+                logger.log_task_started(
+                    task_id=task.task_id,
+                    task_name=task.task_name,
+                    metadata={"tool": task.selected_tool, "task_type": task.task_type.value},
+                )
             
             self.emit_event(
                 "task_started",
@@ -118,6 +130,13 @@ class TaskExecutor:
                     task.execution_status = ExecutionStatus.SKIPPED
                     task.end_time = time.time()
                     task.error = "Unmet dependencies"
+                    
+                    if logger:
+                        logger.log_task_skipped(
+                            task_id=task.task_id,
+                            task_name=task.task_name,
+                            reason="Unmet dependencies",
+                        )
                     
                     self.emit_event(
                         "task_skipped",
@@ -140,6 +159,14 @@ class TaskExecutor:
                     task.result = result
                     task.execution_status = ExecutionStatus.COMPLETED
                     
+                    if logger:
+                        logger.log_task_completed(
+                            task_id=task.task_id,
+                            task_name=task.task_name,
+                            duration_ms=round((time.time() - t_start) * 1000, 2),
+                            metadata={"tool": task.selected_tool},
+                        )
+                    
                     self.emit_event(
                         "task_completed",
                         task_id=task.task_id,
@@ -152,6 +179,14 @@ class TaskExecutor:
                     task.execution_status = ExecutionStatus.FAILED
                     task.error = f"Task timeout after {self.task_timeout}s"
                     
+                    if logger:
+                        logger.log_task_failed(
+                            task_id=task.task_id,
+                            task_name=task.task_name,
+                            duration_ms=round((time.time() - t_start) * 1000, 2),
+                            error_message=task.error,
+                        )
+                    
                     self.emit_event(
                         "task_failed",
                         task_id=task.task_id,
@@ -162,6 +197,14 @@ class TaskExecutor:
             except Exception as e:
                 task.execution_status = ExecutionStatus.FAILED
                 task.error = str(e)
+                
+                if logger:
+                    logger.log_task_failed(
+                        task_id=task.task_id,
+                        task_name=task.task_name,
+                        duration_ms=round((time.time() - t_start) * 1000, 2),
+                        error_message=str(e),
+                    )
                 
                 self.emit_event(
                     "task_failed",
@@ -187,6 +230,9 @@ class TaskExecutor:
         2. Execute up to max_parallel_tasks concurrently
         3. Repeat until all tasks processed or execution halted
         """
+        trace_ctx = get_trace_context()
+        logger = get_event_logger() if trace_ctx else None
+        
         self.plan.execution_started_at = time.time()
         self.plan.overall_status = "in_progress"
         
@@ -241,6 +287,22 @@ class TaskExecutor:
             self.plan.overall_status = "partial_failure"  # Some skipped but none failed
         else:
             self.plan.overall_status = "partial_failure"  # Some failed or skipped
+        
+        if logger:
+            logger.log_event(
+                "PLAN_COMPLETED",
+                component_name="task_executor",
+                duration_ms=round(self.plan.total_duration_ms, 2),
+                status="success" if failed == 0 else "partial",
+                metadata={
+                    "plan_id": self.plan.plan_id,
+                    "total_tasks": self.plan.total_tasks,
+                    "completed_tasks": completed,
+                    "failed_tasks": failed,
+                    "skipped_tasks": skipped,
+                    "overall_status": self.plan.overall_status,
+                },
+            )
         
         self.emit_event(
             "plan_completed",

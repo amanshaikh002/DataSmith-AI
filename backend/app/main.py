@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .api.routes import router
+from .api.trace_routes import router as trace_router
 from .config import settings
 
 app = FastAPI(title="Data-Smith AI", version="1.0.0")
@@ -18,6 +19,7 @@ app.add_middleware(
 )
 
 app.include_router(router, prefix="/api")
+app.include_router(trace_router)
 
 # Serve React build in production
 # Docker layout: WORKDIR=/app, app code at /app/app/, static at /app/static/
